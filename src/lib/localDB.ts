@@ -13,6 +13,7 @@ const KNOWN_TABLE_COLUMNS: Record<string, Set<string>> = {
     'status', 'billed_by', 'return_reason', 'return_reason_other', 'returnReason',
     'delivered_by', 'received_by', 'customer_signature', 'delivery_remarks',
     'spare_part_supplier', 'custom_warranty_days', 'display_changed', 'storage_box',
+    'inventory_deducted', 'inventory_deducted_part',
     'created_at', 'updated_at'
   ]),
   payments: new Set([
@@ -27,7 +28,13 @@ const KNOWN_TABLE_COLUMNS: Record<string, Set<string>> = {
   ]),
   stock: new Set([
     'id', 'item', 'buyed_from', 'quantity', 'supported_model', 'box_no',
+    'min_stock_level', 'cost_price', 'notes',
     'created_at', 'updated_at'
+  ]),
+  stock_movements: new Set([
+    'id', 'stock_id', 'job_id', 'bill_number', 'part_name', 'supported_model',
+    'supplier', 'delta', 'previous_quantity', 'new_quantity', 'reason',
+    'performed_by', 'created_at'
   ]),
   customers: new Set([
     'id', 'name', 'mobile_number', 'alternative_number', 'email', 'address',
@@ -68,8 +75,12 @@ const sanitizeItemForTable = (item: any, tableName: string, now: string) => {
     Object.assign(payload, item);
   }
 
-  payload.created_at = item.created_at || now;
-  payload.updated_at = item.updated_at || now;
+  if (!allowed || allowed.has('created_at')) {
+    payload.created_at = item.created_at || now;
+  }
+  if (!allowed || allowed.has('updated_at')) {
+    payload.updated_at = item.updated_at || now;
+  }
   return payload;
 };
 
@@ -83,43 +94,52 @@ const createSupabaseHelper = (tableName: string) => ({
     }
     return data || [];
   },
+  getById: async (id: string) => {
+    const { data, error } = await supabase.from(tableName).select('*').eq('id', id).maybeSingle();
+    if (error) {
+      console.error(`Error fetching ${tableName} by id:`, error);
+      return null;
+    }
+    return data;
+  },
   save: async (items: any[]) => {
     if (!items || items.length === 0) return;
     const now = new Date().toISOString();
     let sanitized = items.map((item: any) => sanitizeItemForTable(item, tableName, now));
     let { error } = await supabase.from(tableName).upsert(sanitized);
-    if (error) {
+    for (let attempt = 0; attempt < 10 && error; attempt++) {
       const missingCol = extractMissingColumn(error.message);
-      if (missingCol) {
-        console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying save.`);
-        KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
-        sanitized = items.map((item: any) => {
-          const s = sanitizeItemForTable(item, tableName, now);
-          delete s[missingCol];
-          return s;
-        });
-        const retryResult = await supabase.from(tableName).upsert(sanitized);
-        if (!retryResult.error) return;
-        error = retryResult.error;
-      }
+      if (!missingCol) break;
+      console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying save.`);
+      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
+      sanitized = items.map((item: any) => {
+        const s = sanitizeItemForTable(item, tableName, now);
+        delete s[missingCol];
+        return s;
+      });
+      const retryResult = await supabase.from(tableName).upsert(sanitized);
+      error = retryResult.error;
+    }
+    if (error) {
       console.error(`Error saving to ${tableName}:`, error);
       throw error;
     }
   },
   insert: async (item: any) => {
     const now = new Date().toISOString();
-    let payload = sanitizeItemForTable(item, tableName, now);
+    const payload = sanitizeItemForTable(item, tableName, now);
     let { data, error } = await supabase.from(tableName).insert(payload).select().single();
-    if (error) {
+    for (let attempt = 0; attempt < 10 && error; attempt++) {
       const missingCol = extractMissingColumn(error.message);
-      if (missingCol) {
-        console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying insert.`);
-        KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
-        delete payload[missingCol];
-        const retryResult = await supabase.from(tableName).insert(payload).select().single();
-        if (!retryResult.error) return retryResult.data;
-        error = retryResult.error;
-      }
+      if (!missingCol) break;
+      console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying insert.`);
+      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
+      delete payload[missingCol];
+      const retryResult = await supabase.from(tableName).insert(payload).select().single();
+      data = retryResult.data;
+      error = retryResult.error;
+    }
+    if (error) {
       console.error(`Error inserting into ${tableName}:`, error);
       throw error;
     }
@@ -128,7 +148,7 @@ const createSupabaseHelper = (tableName: string) => ({
   update: async (id: string, updates: any) => {
     const now = new Date().toISOString();
     const allowed = KNOWN_TABLE_COLUMNS[tableName];
-    let payload: Record<string, any> = {};
+    const payload: Record<string, any> = {};
     if (allowed) {
       for (const key of Object.keys(updates)) {
         if (allowed.has(key)) {
@@ -138,18 +158,21 @@ const createSupabaseHelper = (tableName: string) => ({
     } else {
       Object.assign(payload, updates);
     }
-    payload.updated_at = now;
+    if (!allowed || allowed.has('updated_at')) {
+      payload.updated_at = now;
+    }
     let { data, error } = await supabase.from(tableName).update(payload).eq('id', id).select().maybeSingle();
-    if (error) {
+    for (let attempt = 0; attempt < 10 && error; attempt++) {
       const missingCol = extractMissingColumn(error.message);
-      if (missingCol) {
-        console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying update.`);
-        KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
-        delete payload[missingCol];
-        const retryResult = await supabase.from(tableName).update(payload).eq('id', id).select().maybeSingle();
-        if (!retryResult.error) return retryResult.data;
-        error = retryResult.error;
-      }
+      if (!missingCol) break;
+      console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying update.`);
+      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
+      delete payload[missingCol];
+      const retryResult = await supabase.from(tableName).update(payload).eq('id', id).select().maybeSingle();
+      data = retryResult.data;
+      error = retryResult.error;
+    }
+    if (error) {
       console.error(`Error updating in ${tableName}:`, error);
       throw error;
     }
@@ -270,7 +293,97 @@ export const localDB = {
   expenses: createSupabaseHelper('expenses'),
   salaries: createSupabaseHelper('salaries'),
   stock: createSupabaseHelper('stock'),
+  stock_movements: createSupabaseHelper('stock_movements'),
   inventory: createSupabaseHelper('stock'),
+  adjustStock: async ({
+    stockId,
+    delta,
+    reason,
+    jobId = null,
+    billNumber = null,
+    performedBy = null,
+  }: {
+    stockId: string;
+    delta: number;
+    reason: string;
+    jobId?: string | null;
+    billNumber?: string | null;
+    performedBy?: string | null;
+  }) => {
+    const { data: rpcData, error: rpcError } = await supabase.rpc('adjust_stock_quantity', {
+      p_stock_id: stockId,
+      p_delta: delta,
+      p_reason: reason,
+      p_job_id: jobId,
+      p_bill_number: billNumber,
+      p_performed_by: performedBy,
+    });
+
+    if (!rpcError && rpcData) {
+      return { item: rpcData, usedRpc: true };
+    }
+
+    const rpcMessage = rpcError?.message || '';
+    const isMissingRpc =
+      rpcError?.code === 'PGRST202' ||
+      rpcError?.code === '42883' ||
+      /could not find the function|adjust_stock_quantity/i.test(rpcMessage);
+
+    if (rpcError && !isMissingRpc) {
+      console.error('Error calling adjust_stock_quantity RPC:', rpcError);
+      throw rpcError;
+    }
+
+    // Fallback when migration hasn't been applied in Supabase yet
+    const { data: currentRow, error: fetchError } = await supabase
+      .from('stock')
+      .select('*')
+      .eq('id', stockId)
+      .single();
+
+    if (fetchError || !currentRow) {
+      throw fetchError || new Error(`Stock item ${stockId} not found`);
+    }
+
+    const previousQuantity = Number(currentRow.quantity) || 0;
+    const newQuantity = previousQuantity + delta;
+    const now = new Date().toISOString();
+
+    const { data: updatedRow, error: updateError } = await supabase
+      .from('stock')
+      .update({ quantity: newQuantity, updated_at: now })
+      .eq('id', stockId)
+      .select()
+      .single();
+
+    if (updateError) {
+      throw updateError;
+    }
+
+    // Best-effort movement log insert if table exists
+    try {
+      const movementPayload = {
+        id: generateId(),
+        stock_id: stockId,
+        job_id: jobId,
+        bill_number: billNumber,
+        part_name: currentRow.item,
+        supported_model: currentRow.supported_model || null,
+        supplier: currentRow.buyed_from || null,
+        delta,
+        previous_quantity: previousQuantity,
+        new_quantity: newQuantity,
+        reason,
+        performed_by: performedBy,
+        created_at: now,
+      };
+      await supabase.from('stock_movements').insert(movementPayload);
+    } catch {
+      // Ignore missing stock_movements table before migration
+    }
+
+    return { item: updatedRow, usedRpc: false };
+  },
   attendance: createAttendanceHelper(),
   // Local Database for Invoices only - completely independent from Supabase
   invoices: localInvoiceDB,

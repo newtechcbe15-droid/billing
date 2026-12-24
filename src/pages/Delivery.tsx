@@ -22,9 +22,10 @@ import {
 } from "lucide-react";
 
 import { useStaffRoster } from "@/lib/staffRoster";
-import { deductInventoryForJob, InventoryDeductionResult } from "@/lib/inventoryService";
+import { deductInventoryForJob, detectReplacedPart, InventoryDeductionResult } from "@/lib/inventoryService";
 
 const WARRANTY_DURATIONS = ["No Warranty", "1 Month", "3 Months", "6 Months", "1 Year"];
+const SUPPLIER_OPTIONS = ["Kaveri", "Surya", "Bangalore", "Cell Care", "Local"];
 
 interface DeliveryFormValues {
   amountCollected: number;
@@ -35,6 +36,7 @@ interface DeliveryFormValues {
   splitGPayAmount: number;
   warrantyDuration: string;
   displayChanged: boolean;
+  sparePartSupplier: string;
 }
 
 export default function Delivery() {
@@ -97,7 +99,8 @@ export default function Delivery() {
       splitCashAmount: 0,
       splitGPayAmount: 0,
       warrantyDuration: "No Warranty",
-      displayChanged: false
+      displayChanged: false,
+      sparePartSupplier: ""
     }
   });
 
@@ -143,7 +146,8 @@ export default function Delivery() {
         splitCashAmount: existingSplitCash,
         splitGPayAmount: existingSplitGPay,
         warrantyDuration: job.warranties?.warranty_duration || "No Warranty",
-        displayChanged: initialDisplayChanged
+        displayChanged: initialDisplayChanged,
+        sparePartSupplier: (job as any)?.spare_part_supplier || ""
       });
     }
   }, [job, reset]);
@@ -204,51 +208,48 @@ export default function Delivery() {
     mutationFn: async (values: DeliveryFormValues) => {
       if (!job) throw new Error("No active job");
       
-      const jobs = await localDB.jobs.getAll();
       const payments = await localDB.payments.getAll();
       const warranties = await localDB.warranties.getAll();
       const today = new Date().toISOString().split("T")[0];
       
-      // 1. Update Job Status & Delivery Remarks
-      const jIndex = jobs.findIndex((j: any) => j.id === job.id);
-      if (jIndex > -1) {
-        jobs[jIndex].status = values.deliveryType;
-        jobs[jIndex].delivered_by = values.deliveredBy;
-        if (values.displayChanged) {
-          const currentRemarks = jobs[jIndex].delivery_remarks || "";
-          if (!currentRemarks.includes("Display Changed")) {
-            jobs[jIndex].delivery_remarks = currentRemarks ? `${currentRemarks} | Display Changed` : "Display Changed";
-          }
-        }
-        jobs[jIndex].display_changed = Boolean(values.displayChanged);
-        jobs[jIndex].updated_at = new Date().toISOString();
-        
-        if (values.warrantyDuration && values.warrantyDuration !== "No Warranty") {
-          const wDate = new Date();
-          if (values.warrantyDuration === "1 Month") wDate.setMonth(wDate.getMonth() + 1);
-          if (values.warrantyDuration === "3 Months") wDate.setMonth(wDate.getMonth() + 3);
-          if (values.warrantyDuration === "6 Months") wDate.setMonth(wDate.getMonth() + 6);
-          if (values.warrantyDuration === "1 Year") wDate.setFullYear(wDate.getFullYear() + 1);
-          
-          const wIndex = warranties.findIndex((w: any) => w.job_id === job.id);
-          const newWarranty = {
-            id: wIndex > -1 ? warranties[wIndex].id : generateId(),
-            job_id: job.id,
-            warranty_duration: values.warrantyDuration,
-            warranty_expiry_date: wDate.toISOString().split("T")[0],
-            warranty_status: "Active"
-          };
-
-          if (wIndex > -1) {
-            warranties[wIndex] = newWarranty;
-          } else {
-            warranties.push(newWarranty);
-          }
-          await localDB.warranties.save(warranties);
-        }
-
-        await localDB.jobs.save(jobs);
+      // 1. Update Job Status & Delivery Remarks (single-row update to avoid overwriting concurrent tickets)
+      let nextRemarks = job.delivery_remarks || "";
+      if (values.displayChanged && !nextRemarks.includes("Display Changed")) {
+        nextRemarks = nextRemarks ? `${nextRemarks} | Display Changed` : "Display Changed";
       }
+
+      if (values.warrantyDuration && values.warrantyDuration !== "No Warranty") {
+        const wDate = new Date();
+        if (values.warrantyDuration === "1 Month") wDate.setMonth(wDate.getMonth() + 1);
+        if (values.warrantyDuration === "3 Months") wDate.setMonth(wDate.getMonth() + 3);
+        if (values.warrantyDuration === "6 Months") wDate.setMonth(wDate.getMonth() + 6);
+        if (values.warrantyDuration === "1 Year") wDate.setFullYear(wDate.getFullYear() + 1);
+        
+        const existingWarranty = warranties.find((w: any) => w.job_id === job.id);
+        const warrantyPayload = {
+          job_id: job.id,
+          warranty_duration: values.warrantyDuration,
+          warranty_expiry_date: wDate.toISOString().split("T")[0],
+          warranty_status: "Active"
+        };
+
+        if (existingWarranty) {
+          await localDB.warranties.update(existingWarranty.id, warrantyPayload);
+        } else {
+          await localDB.warranties.insert({
+            id: generateId(),
+            ...warrantyPayload
+          });
+        }
+      }
+
+      await localDB.jobs.update(job.id, {
+        status: values.deliveryType,
+        delivered_by: values.deliveredBy,
+        delivery_remarks: nextRemarks,
+        display_changed: Boolean(values.displayChanged),
+        spare_part_supplier: values.sparePartSupplier || null
+      });
       
       // 2. Determine Collected Payment & Method Breakdown
       const isSplit = values.paymentMethod === "Split";
@@ -297,25 +298,37 @@ export default function Delivery() {
         }
       }
       
-      // 3. Automatic Inventory Deduction if Delivering Device
+      // 3. Automatic Inventory Deduction if Delivering Device (idempotent per job)
       let stockResult: InventoryDeductionResult | null = null;
-      if (values.deliveryType === "Delivered" && job.status !== "Delivered") {
+      let stockError: string | null = null;
+      const alreadyDeducted = Boolean((job as any)?.inventory_deducted);
+      if (values.deliveryType === "Delivered" && job.status !== "Delivered" && !alreadyDeducted) {
         try {
           stockResult = await deductInventoryForJob({
             id: job.id,
+            bill_number: job.bill_number,
             brand: job.brand,
             model: job.model,
             complaint: job.complaint,
-            spare_part_supplier: job.spare_part_supplier,
+            spare_part_supplier: values.sparePartSupplier || job.spare_part_supplier,
             device_type: (job as any).device_type || job.deviceType,
-            displayChanged: values.displayChanged
+            displayChanged: values.displayChanged,
+            inventory_deducted: alreadyDeducted,
+            performed_by: values.deliveredBy,
           });
-        } catch (stockErr) {
+          if (stockResult?.deducted) {
+            await localDB.jobs.update(job.id, {
+              inventory_deducted: true,
+              inventory_deducted_part: stockResult.partName || null,
+            });
+          }
+        } catch (stockErr: any) {
           console.error("Auto inventory deduction failed:", stockErr);
+          stockError = stockErr?.message || "Failed to update inventory";
         }
       }
 
-      return { jobId: job.id, stockResult };
+      return { jobId: job.id, stockResult, stockError };
     },
     onSuccess: (result: any) => {
       queryClient.invalidateQueries({ queryKey: ["deliveryJob"] });
@@ -325,8 +338,15 @@ export default function Delivery() {
       queryClient.invalidateQueries({ queryKey: ["allJobs"] });
       queryClient.invalidateQueries({ queryKey: ["allExpenses"] });
       queryClient.invalidateQueries({ queryKey: ["stocks"] });
+      queryClient.invalidateQueries({ queryKey: ["stockMovements"] });
 
-      if (result?.stockResult?.deducted && result?.stockResult?.message) {
+      if (result?.stockError) {
+        toast({
+          variant: "destructive",
+          title: "Delivered, Inventory Sync Failed",
+          description: `Ticket saved as delivered, but stock could not be updated: ${result.stockError}`,
+        });
+      } else if (result?.stockResult?.deducted && result?.stockResult?.message) {
         toast({ 
           title: "Delivered & Inventory Updated", 
           description: result.stockResult.message 
@@ -548,6 +568,37 @@ export default function Delivery() {
                         <div className="w-11 h-6 bg-muted peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary shadow-inner"></div>
                       </label>
                     </div>
+
+                    {(watch("displayChanged") ||
+                      (((job as any).device_type || job.deviceType || "Mobile") === "Mobile" &&
+                        detectReplacedPart(job.complaint || "") !== null)) && (
+                      <div className="mt-3 pt-3 border-t border-border/50 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                        <label
+                          htmlFor="delivery-spare-part-supplier"
+                          className="text-[11px] font-semibold text-muted-foreground"
+                        >
+                          Spare Part Supplier (Stock Deduction)
+                        </label>
+                        <select
+                          id="delivery-spare-part-supplier"
+                          {...register("sparePartSupplier")}
+                          className="w-full sm:w-56 border border-input rounded-xl px-3 bg-background text-xs font-semibold h-9 outline-none"
+                        >
+                          <option value="">Auto (Best Available Stock)</option>
+                          {SUPPLIER_OPTIONS.map((sup) => (
+                            <option key={sup} value={sup}>
+                              {sup}
+                            </option>
+                          ))}
+                          {(job as any)?.spare_part_supplier &&
+                            !SUPPLIER_OPTIONS.includes((job as any).spare_part_supplier) && (
+                              <option value={(job as any).spare_part_supplier}>
+                                {(job as any).spare_part_supplier}
+                              </option>
+                            )}
+                        </select>
+                      </div>
+                    )}
                   </div>
 
                   {/* Warranty Duration Selector Chips */}

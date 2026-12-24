@@ -6,7 +6,7 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import { localDB } from "@/lib/localDB";
 import { serviceJobSchema, ServiceJobFormValues } from "@/schemas/validationSchema";
 import { useServiceJobs } from "@/hooks/useServiceJobs";
-import { deductInventoryForJob } from "@/lib/inventoryService";
+import { deductInventoryForJob, detectReplacedPart } from "@/lib/inventoryService";
 import { SignatureCanvas } from "@/components/service-job/SignatureCanvas";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
@@ -208,11 +208,8 @@ export default function ServiceJobForm() {
   const currentComplaint = watch("complaint") || "";
 
   // Check if current job consumes stock parts
-  const consumesStock = currentDeviceType === "Mobile" && (
-    currentComplaint.toLowerCase().includes("display") || 
-    currentComplaint.toLowerCase().includes("battery") || 
-    currentComplaint.toLowerCase().includes("cc")
-  );
+  const consumesStock =
+    currentDeviceType === "Mobile" && detectReplacedPart(currentComplaint) !== null;
 
   // Sync Complaint State to Form Value
   useEffect(() => {
@@ -324,34 +321,62 @@ export default function ServiceJobForm() {
     });
   };
 
-  const handleStockDeduction = async (data: ServiceJobFormValues) => {
-    if (data.status === "Delivered") {
-      try {
-        const result = await deductInventoryForJob({
-          id,
-          brand: data.brand,
-          model: data.model,
-          complaint: data.complaint,
-          spare_part_supplier: data.sparePartSupplier,
-          device_type: data.deviceType
-        });
-        if (result.deducted && result.message) {
-          toast({ title: "Inventory Updated", description: result.message });
-          queryClient.invalidateQueries({ queryKey: ["stocks"] });
+  const handleStockDeduction = async (
+    data: ServiceJobFormValues,
+    jobId?: string,
+    alreadyDeducted?: boolean
+  ) => {
+    if (data.status !== "Delivered" || alreadyDeducted) return;
+    // Honor "-- Do Not Deduct Stock --" when the supplier selector is shown and left blank
+    if (consumesStock && !data.sparePartSupplier) return;
+
+    try {
+      const result = await deductInventoryForJob({
+        id: jobId,
+        bill_number: data.billNumber,
+        brand: data.brand,
+        model: data.model,
+        complaint: data.complaint,
+        spare_part_supplier: data.sparePartSupplier,
+        device_type: data.deviceType,
+        inventory_deducted: Boolean(alreadyDeducted),
+        performed_by: data.deliveredBy || data.billedBy,
+      });
+      if (result.deducted) {
+        if (jobId) {
+          await localDB.jobs.update(jobId, {
+            inventory_deducted: true,
+            inventory_deducted_part: result.partName || null,
+          });
         }
-      } catch (err) {
-        console.error("Stock update failed", err);
+        if (result.message) {
+          toast({ title: "Inventory Updated", description: result.message });
+        }
+        queryClient.invalidateQueries({ queryKey: ["stocks"] });
+        queryClient.invalidateQueries({ queryKey: ["stockMovements"] });
+        queryClient.invalidateQueries({ queryKey: ["serviceJobs"] });
+        if (jobId) {
+          queryClient.invalidateQueries({ queryKey: ["serviceJob", jobId] });
+        }
       }
+    } catch (err: any) {
+      console.error("Stock update failed", err);
+      toast({
+        variant: "destructive",
+        title: "Inventory Deduction Failed",
+        description: err?.message || "Could not update stock automatically.",
+      });
     }
   };
 
   const onFormSubmit = async (data: ServiceJobFormValues) => {
     const currentBill = data.billNumber;
+    const alreadyDeducted = Boolean((existingJob as any)?.inventory_deducted);
     if (isEditMode && id && customerId) {
       updateJobMutation.mutate({ id, values: data, customerId }, {
         onSuccess: () => {
           toast({ title: "Update Complete", description: "Service ticket and financial logs updated." });
-          handleStockDeduction(data);
+          handleStockDeduction(data, id, alreadyDeducted);
           setSubmittedJobData({ ...data, id, billNumber: currentBill });
           setIsBillModalOpen(true);
         }
@@ -360,7 +385,7 @@ export default function ServiceJobForm() {
       createJobMutation.mutate(data, {
         onSuccess: (newData) => {
           toast({ title: "Ticket Created", description: "Service ticket registered successfully." });
-          handleStockDeduction(data);
+          handleStockDeduction(data, newData?.id, false);
           setSubmittedJobData({ ...data, id: newData?.id || 'NEW', billNumber: currentBill });
           setIsBillModalOpen(true);
         }
@@ -786,6 +811,7 @@ export default function ServiceJobForm() {
                         <option value="Surya">Surya</option>
                         <option value="Bangalore">Bangalore</option>
                         <option value="Cell Care">Cell Care</option>
+                        <option value="Local">Local</option>
                       </select>
                       <p className="text-[10px] text-muted-foreground mt-1">
                         Saving as Delivered will automatically decrement 1 part from the chosen supplier's inventory.

@@ -11,6 +11,13 @@
 -- 1. Add missing columns to 'jobs' table
 ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS display_changed BOOLEAN DEFAULT false;
 ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS storage_box TEXT;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted BOOLEAN DEFAULT false;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted_part TEXT;
+
+-- 1b. Add missing columns to 'stock' table
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS min_stock_level INTEGER DEFAULT 2;
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12, 2) DEFAULT 0;
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS notes TEXT;
 
 -- 2. Add missing columns to 'salaries' table
 ALTER TABLE IF EXISTS public.salaries ADD COLUMN IF NOT EXISTS notes TEXT;
@@ -53,6 +60,86 @@ FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
 CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+-- 6. Ensure 'stock_movements' audit table and atomic adjustment RPC exist
+CREATE TABLE IF NOT EXISTS public.stock_movements (
+  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+  stock_id TEXT REFERENCES public.stock(id) ON DELETE SET NULL,
+  job_id TEXT REFERENCES public.jobs(id) ON DELETE SET NULL,
+  bill_number TEXT,
+  part_name TEXT NOT NULL,
+  supported_model TEXT,
+  supplier TEXT,
+  delta INTEGER NOT NULL,
+  previous_quantity INTEGER NOT NULL,
+  new_quantity INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  performed_by TEXT,
+  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_movements_stock_id ON public.stock_movements (stock_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_job_id ON public.stock_movements (job_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON public.stock_movements (created_at DESC);
+
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permissive access for stock_movements" ON public.stock_movements;
+CREATE POLICY "Permissive access for stock_movements" ON public.stock_movements FOR ALL USING (true) WITH CHECK (true);
+
+CREATE OR REPLACE FUNCTION public.adjust_stock_quantity(
+  p_stock_id TEXT,
+  p_delta INTEGER,
+  p_reason TEXT,
+  p_job_id TEXT DEFAULT NULL,
+  p_bill_number TEXT DEFAULT NULL,
+  p_performed_by TEXT DEFAULT NULL
+)
+RETURNS public.stock AS $$
+DECLARE
+  v_row public.stock;
+BEGIN
+  UPDATE public.stock
+  SET
+    quantity = quantity + p_delta,
+    updated_at = TIMEZONE('utc'::text, NOW())
+  WHERE id = p_stock_id
+  RETURNING * INTO v_row;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Stock item % not found', p_stock_id;
+  END IF;
+
+  INSERT INTO public.stock_movements (
+    id,
+    stock_id,
+    job_id,
+    bill_number,
+    part_name,
+    supported_model,
+    supplier,
+    delta,
+    previous_quantity,
+    new_quantity,
+    reason,
+    performed_by
+  ) VALUES (
+    uuid_generate_v4()::text,
+    v_row.id,
+    p_job_id,
+    p_bill_number,
+    v_row.item,
+    v_row.supported_model,
+    v_row.buyed_from,
+    p_delta,
+    v_row.quantity - p_delta,
+    v_row.quantity,
+    COALESCE(NULLIF(TRIM(p_reason), ''), 'Manual Adjustment'),
+    p_performed_by
+  );
+
+  RETURN v_row;
+END;
+$$ LANGUAGE plpgsql;
 
 -- ==============================================================================
 -- 1. EXTENSIONS
@@ -124,6 +211,8 @@ CREATE TABLE IF NOT EXISTS public.jobs (
   custom_warranty_days INTEGER DEFAULT 0,
   display_changed BOOLEAN DEFAULT false,    -- Tracks whether screen/display was replaced
   storage_box TEXT,                         -- Physical workshop storage box / bin ID
+  inventory_deducted BOOLEAN DEFAULT false, -- Prevents duplicate stock deduction per ticket
+  inventory_deducted_part TEXT,             -- Part category deducted for this ticket
   created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
@@ -221,12 +310,38 @@ CREATE TABLE IF NOT EXISTS public.stock (
   quantity INTEGER NOT NULL DEFAULT 0,
   supported_model TEXT,
   box_no TEXT,
+  min_stock_level INTEGER DEFAULT 2,
+  cost_price NUMERIC(12, 2) DEFAULT 0,
+  notes TEXT,
   created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
   updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_stock_item ON public.stock (item);
 CREATE INDEX IF NOT EXISTS idx_stock_supplier ON public.stock (buyed_from);
+
+-- ------------------------------------------------------------------------------
+-- STOCK MOVEMENTS TABLE (Inventory Audit Ledger)
+-- ------------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.stock_movements (
+  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+  stock_id TEXT REFERENCES public.stock(id) ON DELETE SET NULL,
+  job_id TEXT REFERENCES public.jobs(id) ON DELETE SET NULL,
+  bill_number TEXT,
+  part_name TEXT NOT NULL,
+  supported_model TEXT,
+  supplier TEXT,
+  delta INTEGER NOT NULL,
+  previous_quantity INTEGER NOT NULL,
+  new_quantity INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  performed_by TEXT,
+  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_movements_stock_id ON public.stock_movements (stock_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_job_id ON public.stock_movements (job_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON public.stock_movements (created_at DESC);
 
 -- ------------------------------------------------------------------------------
 -- ATTENDANCE TABLE (Staff Daily Attendance Tracking)
@@ -314,6 +429,86 @@ DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
 CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 6. Ensure 'stock_movements' audit table and atomic adjustment RPC exist
+CREATE TABLE IF NOT EXISTS public.stock_movements (
+  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
+  stock_id TEXT REFERENCES public.stock(id) ON DELETE SET NULL,
+  job_id TEXT REFERENCES public.jobs(id) ON DELETE SET NULL,
+  bill_number TEXT,
+  part_name TEXT NOT NULL,
+  supported_model TEXT,
+  supplier TEXT,
+  delta INTEGER NOT NULL,
+  previous_quantity INTEGER NOT NULL,
+  new_quantity INTEGER NOT NULL,
+  reason TEXT NOT NULL,
+  performed_by TEXT,
+  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_stock_movements_stock_id ON public.stock_movements (stock_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_job_id ON public.stock_movements (job_id);
+CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON public.stock_movements (created_at DESC);
+
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
+DROP POLICY IF EXISTS "Permissive access for stock_movements" ON public.stock_movements;
+CREATE POLICY "Permissive access for stock_movements" ON public.stock_movements FOR ALL USING (true) WITH CHECK (true);
+
+CREATE OR REPLACE FUNCTION public.adjust_stock_quantity(
+  p_stock_id TEXT,
+  p_delta INTEGER,
+  p_reason TEXT,
+  p_job_id TEXT DEFAULT NULL,
+  p_bill_number TEXT DEFAULT NULL,
+  p_performed_by TEXT DEFAULT NULL
+)
+RETURNS public.stock AS $$
+DECLARE
+  v_row public.stock;
+BEGIN
+  UPDATE public.stock
+  SET
+    quantity = quantity + p_delta,
+    updated_at = TIMEZONE('utc'::text, NOW())
+  WHERE id = p_stock_id
+  RETURNING * INTO v_row;
+
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Stock item % not found', p_stock_id;
+  END IF;
+
+  INSERT INTO public.stock_movements (
+    id,
+    stock_id,
+    job_id,
+    bill_number,
+    part_name,
+    supported_model,
+    supplier,
+    delta,
+    previous_quantity,
+    new_quantity,
+    reason,
+    performed_by
+  ) VALUES (
+    uuid_generate_v4()::text,
+    v_row.id,
+    p_job_id,
+    p_bill_number,
+    v_row.item,
+    v_row.supported_model,
+    v_row.buyed_from,
+    p_delta,
+    v_row.quantity - p_delta,
+    v_row.quantity,
+    COALESCE(NULLIF(TRIM(p_reason), ''), 'Manual Adjustment'),
+    p_performed_by
+  );
+
+  RETURN v_row;
+END;
+$$ LANGUAGE plpgsql;
+
 DROP TRIGGER IF EXISTS trg_salaries_updated_at ON public.salaries;
 CREATE TRIGGER trg_salaries_updated_at BEFORE UPDATE ON public.salaries
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -345,6 +540,7 @@ ALTER TABLE public.warranties ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.expenses ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.salaries ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.stock ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.attendance ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.settings ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.invoices ENABLE ROW LEVEL SECURITY;
@@ -372,6 +568,9 @@ CREATE POLICY "Permissive access for salaries" ON public.salaries FOR ALL USING 
 DROP POLICY IF EXISTS "Permissive access for stock" ON public.stock;
 CREATE POLICY "Permissive access for stock" ON public.stock FOR ALL USING (true) WITH CHECK (true);
 
+DROP POLICY IF EXISTS "Permissive access for stock_movements" ON public.stock_movements;
+CREATE POLICY "Permissive access for stock_movements" ON public.stock_movements FOR ALL USING (true) WITH CHECK (true);
+
 DROP POLICY IF EXISTS "Permissive access for attendance" ON public.attendance;
 CREATE POLICY "Permissive access for attendance" ON public.attendance FOR ALL USING (true) WITH CHECK (true);
 
@@ -395,6 +594,7 @@ BEGIN
       public.expenses,
       public.salaries,
       public.stock,
+      public.stock_movements,
       public.attendance,
       public.settings,
       public.invoices;

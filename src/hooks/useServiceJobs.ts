@@ -144,8 +144,6 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
       mutationKey: ["createServiceJob"],
       mutationFn: async (values: ServiceJobFormValues) => {
         const customers = await localDB.customers.getAll();
-        const jobs = await localDB.jobs.getAll();
-        const payments = await localDB.payments.getAll();
         
         let customer = customers.find((c: any) => c.mobile_number === values.mobileNumber);
         
@@ -160,8 +158,7 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
             gst_number: values.gstNumber || null,
             customer_notes: values.customerNotes || null,
           };
-          customers.push(customer);
-          await localDB.customers.save(customers);
+          await localDB.customers.insert(customer);
         }
 
         const now = new Date().toISOString();
@@ -183,9 +180,11 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
           estimated_delivery_date: values.estimatedDeliveryDate,
           status: values.status,
           billed_by: values.billedBy,
+          spare_part_supplier: values.sparePartSupplier || null,
+          inventory_deducted: false,
+          inventory_deducted_part: null,
         };
-        jobs.push(newJob);
-        await localDB.jobs.save(jobs);
+        await localDB.jobs.insert(newJob);
 
         const newPayment = {
           id: generateId(),
@@ -197,8 +196,7 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
           tax_percentage: values.taxPercentage,
           payment_method: values.paymentMethod,
         };
-        payments.push(newPayment);
-        await localDB.payments.save(payments);
+        await localDB.payments.insert(newPayment);
 
         // Automatically update next bill number sequence to next consecutive number
         const billDigits = values.billNumber ? values.billNumber.match(/\d+$/) : null;
@@ -225,59 +223,44 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
     return useMutation({
       mutationKey: ["updateServiceJob"],
       mutationFn: async ({ id, values, customerId }: { id: string; values: ServiceJobFormValues; customerId: string }) => {
-        const customers = await localDB.customers.getAll();
-        const jobs = await localDB.jobs.getAll();
+        await localDB.customers.update(customerId, {
+          name: values.customerName,
+          mobile_number: values.mobileNumber,
+          alternative_number: values.alternativeNumber || null,
+          email: values.email || null,
+          address: values.address || "Not Provided",
+          gst_number: values.gstNumber || null,
+          customer_notes: values.customerNotes || null,
+        });
+
+        await localDB.jobs.update(id, {
+          bill_number: values.billNumber,
+          device_type: values.deviceType,
+          brand: values.brand,
+          model: values.model,
+          imei_serial_number: values.imeiSerialNumber,
+          device_password_pin: values.devicePasswordPin || null,
+          accessories_received: values.accessoriesReceived,
+          device_condition: values.deviceCondition,
+          complaint: values.complaint,
+          technician_assigned: values.technicianAssigned,
+          estimated_delivery_date: values.estimatedDeliveryDate,
+          status: values.status,
+          billed_by: values.billedBy,
+          spare_part_supplier: values.sparePartSupplier || null,
+        });
+
         const payments = await localDB.payments.getAll();
-
-        const cIndex = customers.findIndex((c: any) => c.id === customerId);
-        if (cIndex > -1) {
-          customers[cIndex] = {
-            ...customers[cIndex],
-            name: values.customerName,
-            mobile_number: values.mobileNumber,
-            alternative_number: values.alternativeNumber || null,
-            email: values.email || null,
-            address: values.address || "Not Provided",
-            gst_number: values.gstNumber || null,
-            customer_notes: values.customerNotes || null,
-          };
-          await localDB.customers.save(customers);
-        }
-
-        const jIndex = jobs.findIndex((j: any) => j.id === id);
-        if (jIndex > -1) {
-          jobs[jIndex] = {
-            ...jobs[jIndex],
-            bill_number: values.billNumber,
-            updated_at: new Date().toISOString(),
-            device_type: values.deviceType,
-            brand: values.brand,
-            model: values.model,
-            imei_serial_number: values.imeiSerialNumber,
-            device_password_pin: values.devicePasswordPin || null,
-            accessories_received: values.accessoriesReceived,
-            device_condition: values.deviceCondition,
-            complaint: values.complaint,
-            technician_assigned: values.technicianAssigned,
-            estimated_delivery_date: values.estimatedDeliveryDate,
-            status: values.status,
-            billed_by: values.billedBy,
-          };
-          await localDB.jobs.save(jobs);
-        }
-
-        const pIndex = payments.findIndex((p: any) => p.job_id === id);
-        if (pIndex > -1) {
-          payments[pIndex] = {
-            ...payments[pIndex],
+        const existingPayment = payments.find((p: any) => p.job_id === id);
+        if (existingPayment) {
+          await localDB.payments.update(existingPayment.id, {
             estimated_amount: values.estimatedAmount,
             advance_paid: values.advancePaid,
             amount_collected: values.amountCollected,
             discount: values.discount,
             tax_percentage: values.taxPercentage,
             payment_method: values.paymentMethod,
-          };
-          await localDB.payments.save(payments);
+          });
         }
 
         // If updated bill number sequence is higher, advance settings.next_bill_number
@@ -311,15 +294,9 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
   const useUpdateJobStatusMutation = () => {
     return useMutation({
       mutationFn: async ({ id, status, remarks }: { id: string; status: string; remarks?: string }) => {
-        const jobs = await localDB.jobs.getAll();
-        const jIndex = jobs.findIndex((j: any) => j.id === id);
-        if (jIndex > -1) {
-          jobs[jIndex].status = status;
-          jobs[jIndex].updated_at = new Date().toISOString();
-          if (remarks) jobs[jIndex].delivery_remarks = remarks;
-          await localDB.jobs.save(jobs);
-        }
-        return jobs[jIndex];
+        const updates: Record<string, any> = { status };
+        if (remarks) updates.delivery_remarks = remarks;
+        return await localDB.jobs.update(id, updates);
       },
       onSuccess: (_, variables) => {
         queryClient.invalidateQueries({ queryKey: ["serviceJobs"] });
