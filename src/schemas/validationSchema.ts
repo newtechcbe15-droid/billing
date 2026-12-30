@@ -138,8 +138,12 @@ export const serviceJobSchema = z
       .max(100, "Tax cannot exceed 100%")
       .default(0),
     
+    splitCashAmount: z.coerce.number().min(0, "Cash part cannot be negative").default(0),
+    splitGPayAmount: z.coerce.number().min(0, "GPay part cannot be negative").default(0),
+
     paymentMethod: z
-      .enum(["Cash", "UPI", "Card", "Bank Transfer"])
+      // Forms offer Cash/GPay; the rest keep older records valid on edit
+      .enum(["Cash", "GPay", "UPI", "Card", "Bank Transfer", "Split"])
       .default("Cash"),
 
     // ==========================================
@@ -155,7 +159,7 @@ export const serviceJobSchema = z
     // 6. POST-SERVICE LIFECYCLE WARRANTY SLA
     // ==========================================
     warrantyDuration: z
-      .enum(["No Warranty", "7 Days", "15 Days", "30 Days", "60 Days", "90 Days", "6 Months", "1 Year", "Custom"])
+      .enum(["No Warranty", "1 Month", "3 Months", "6 Months", "1 Year", "Custom"])
       .default("No Warranty"),
     
     customWarrantyDays: z.coerce
@@ -173,10 +177,10 @@ export const serviceJobSchema = z
   // CROSS-FIELD INTERSECT CONDITION REFINEMENT VALIDATIONS
   // ==========================================================
   
-  // Validation Intersect Rule A: If status equals 'Returned', require a valid exception reason category block
+  // Validation Intersect Rule A: If status equals 'Return', require a valid exception reason category block
   .refine(
     (data) => {
-      if (data.status === "Returned") {
+      if (data.status === "Return") {
         return !!data.returnReason && data.returnReason.trim().length > 0;
       }
       return true;
@@ -190,7 +194,7 @@ export const serviceJobSchema = z
   // Validation Intersect Rule B: If resolution breakdown selection is 'Other', mandate custom text description inputs
   .refine(
     (data) => {
-      if (data.status === "Returned" && data.returnReason === "Other") {
+      if (data.status === "Return" && data.returnReason === "Other") {
         return !!data.returnReasonOther && data.returnReasonOther.trim().length > 0;
       }
       return true;

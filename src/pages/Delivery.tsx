@@ -23,8 +23,10 @@ import {
 
 import { useStaffRoster } from "@/lib/staffRoster";
 import { deductInventoryForJob, detectReplacedPart, InventoryDeductionResult } from "@/lib/inventoryService";
+import { WARRANTY_DURATIONS as WARRANTY_OPTIONS, computeWarrantyExpiry } from "@/lib/warranty";
 
-const WARRANTY_DURATIONS = ["No Warranty", "1 Month", "3 Months", "6 Months", "1 Year"];
+// Delivery offers every tier except "Custom" (no custom-days input on this page).
+const WARRANTY_DURATIONS = WARRANTY_OPTIONS.filter((d) => d !== "Custom");
 const SUPPLIER_OPTIONS = ["Kaveri", "Surya", "Bangalore", "Cell Care", "Local"];
 
 interface DeliveryFormValues {
@@ -193,14 +195,14 @@ export default function Delivery() {
   const taxPct = job?.payments?.tax_percentage || 0;
 
   const calculatedBalance = React.useMemo(() => {
-    const subtotal = estAmt - disc;
+    const subtotal = Math.max(0, estAmt - disc);
     const tax = subtotal * (taxPct / 100);
     const netTotal = subtotal + tax;
     const receipts = Number(advPaid) + Number(amtColl);
     return {
       netTotal,
       balance: Math.max(0, netTotal - receipts),
-      status: receipts >= netTotal ? "Paid" : receipts > 0 ? "Partially Paid" : "Unpaid"
+      status: netTotal > 0 && receipts >= netTotal ? "Paid" : receipts > 0 ? "Partially Paid" : "Unpaid"
     };
   }, [estAmt, advPaid, amtColl, disc, taxPct]);
 
@@ -219,18 +221,15 @@ export default function Delivery() {
       }
 
       if (values.warrantyDuration && values.warrantyDuration !== "No Warranty") {
-        const wDate = new Date();
-        if (values.warrantyDuration === "1 Month") wDate.setMonth(wDate.getMonth() + 1);
-        if (values.warrantyDuration === "3 Months") wDate.setMonth(wDate.getMonth() + 3);
-        if (values.warrantyDuration === "6 Months") wDate.setMonth(wDate.getMonth() + 6);
-        if (values.warrantyDuration === "1 Year") wDate.setFullYear(wDate.getFullYear() + 1);
-        
+        const expiry = computeWarrantyExpiry(values.warrantyDuration, today);
+
         const existingWarranty = warranties.find((w: any) => w.job_id === job.id);
         const warrantyPayload = {
           job_id: job.id,
           warranty_duration: values.warrantyDuration,
-          warranty_expiry_date: wDate.toISOString().split("T")[0],
-          warranty_status: "Active"
+          warranty_start_date: today,
+          warranty_expiry_date: expiry,
+          warranty_status: expiry ? "Active" : "No Warranty"
         };
 
         if (existingWarranty) {
@@ -258,6 +257,16 @@ export default function Delivery() {
         ? (totalSplit > 0 ? totalSplit : Number(values.amountCollected || 0))
         : Number(values.amountCollected || 0);
 
+      // Derive the real outstanding balance from the billed total and all
+      // receipts (advance + whatever was just collected) rather than assuming
+      // delivery always clears the account.
+      const netTotal = calculatedBalance.netTotal;
+      const receipts = Number(advPaid) + collectedAmt;
+      const balanceDue = Math.max(0, netTotal - receipts);
+      const paymentStatus = netTotal > 0 && receipts >= netTotal
+        ? "Paid"
+        : receipts > 0 ? "Partially Paid" : "Unpaid";
+
       const pIndex = payments.findIndex((p: any) => p.job_id === job.id);
       const paymentPayload = {
         amount_collected: collectedAmt,
@@ -265,8 +274,8 @@ export default function Delivery() {
         payment_date: today,
         split_cash: isSplit ? Number(values.splitCashAmount || 0) : 0,
         split_gpay: isSplit ? Number(values.splitGPayAmount || 0) : 0,
-        payment_status: "Paid",
-        balance_due: 0,
+        payment_status: paymentStatus,
+        balance_due: balanceDue,
         updated_at: new Date().toISOString()
       };
 
@@ -377,8 +386,8 @@ export default function Delivery() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
               Device Handover & Payment Collection
             </h1>
           </div>

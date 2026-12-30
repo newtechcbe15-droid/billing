@@ -1,21 +1,21 @@
 import { useMemo, useState } from "react";
-import { Link } from "react-router-dom";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { localDB, generateId } from "@/lib/localDB";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { formatCurrency } from "@/lib/utils";
+import { cashDigitalBreakdown, classifyMethod } from "@/lib/paymentMethod";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Badge } from "@/components/ui/badge";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { 
   PlusCircle, 
   Trash2, 
   Calendar, 
-  Users, 
   Search, 
   ArrowUpRight, 
   Layers, 
@@ -49,6 +49,20 @@ interface LedgerRow {
   split_gpay?: number;
 }
 
+/**
+ * Net effect of a single ledger row on the physical cash drawer.
+ * Only the cash portion of any transaction moves the drawer: digital revenue,
+ * digital expenses and MD/bank settlements net to zero.
+ */
+const rowCashImpact = (row: LedgerRow): number => {
+  if (row.is_expense) {
+    const { cash } = cashDigitalBreakdown(row.out_amt, row.payment_method, row.split_cash, row.split_gpay);
+    return -cash;
+  }
+  const { cash } = cashDigitalBreakdown(row.in_amt, row.payment_method, row.split_cash, row.split_gpay);
+  return cash;
+};
+
 export default function RevenueExpenses() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -77,6 +91,7 @@ export default function RevenueExpenses() {
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [ledgerSearch, setLedgerSearch] = useState("");
   const [activeTab, setActiveTab] = useState<"ledger" | "expense_form">("ledger");
+  const [isEntryOpen, setIsEntryOpen] = useState(false);
   const [logViewFilter, setLogViewFilter] = useState<"for_date" | "all">("for_date");
 
   const { register, handleSubmit, reset, watch, setValue } = useForm<ExpenseFormValues>({
@@ -96,7 +111,7 @@ export default function RevenueExpenses() {
   const openEntryFormForDate = (dateToUse?: string) => {
     const targetDate = dateToUse || (selectedDate !== "ALL" ? selectedDate : todayStr);
     setValue("date", targetDate);
-    setActiveTab("expense_form");
+    setIsEntryOpen(true);
   };
 
   const addExpenseMutation = useMutation({
@@ -129,6 +144,7 @@ export default function RevenueExpenses() {
         title: "Entry Recorded", 
         description: `${newExp.type} of ₹${newExp.amount} successfully logged for ${newExp.date}.` 
       });
+      setIsEntryOpen(false);
       const activeDate = watch("date");
       reset({
         type: "Expense",
@@ -179,16 +195,14 @@ export default function RevenueExpenses() {
 
       if (is_revenue) {
         in_amt = totalAmt;
-        if (e.payment_method === "GPay" || e.payment_method === "UPI") {
-          out_amt = totalAmt;
-        } else if (e.payment_method === "Split") {
-          out_amt = Number(e.split_gpay) || 0;
-        }
+        // Non-cash portion is booked as an offsetting outflow so the row nets to
+        // its true drawer-cash impact. Covers Cash/GPay/UPI/Card/Bank/Split.
+        out_amt = cashDigitalBreakdown(totalAmt, e.payment_method, e.split_cash, e.split_gpay).digital;
       } else {
         out_amt = totalAmt;
       }
 
-      const summary = is_revenue && e.payment_method === "Split"
+      const summary = e.payment_method === "Split"
         ? `${e.description} (Split: ₹${Number(e.split_cash) || 0} Cash + ₹${Number(e.split_gpay) || 0} GPay)`
         : `${e.description} (${e.payment_method || "Cash"})`;
 
@@ -217,17 +231,11 @@ export default function RevenueExpenses() {
       if (Number(p.advance_paid) > 0) {
         const advDate = job?.created_at ? job.created_at.split("T")[0] : todayStr;
         const in_amt = Number(p.advance_paid);
-        let out_amt = 0;
-        
-        if (p.payment_method === "GPay" || p.payment_method === "UPI") {
-          out_amt = in_amt;
-        } else if (p.payment_method === "Split") {
-          out_amt = Number(p.split_gpay) || 0;
-        }
+        // A split describes the collected amount, so a split ticket's advance is cash
+        const advMethod = p.payment_method === "Split" ? "Cash" : p.payment_method || "Cash";
+        const out_amt = cashDigitalBreakdown(in_amt, advMethod).digital;
 
-        const summary = p.payment_method === "Split"
-          ? `Advance - ${customer || "Client"} (Split: ₹${Number(p.split_cash) || 0} Cash + ₹${Number(p.split_gpay) || 0} GPay)`
-          : `Advance - ${customer || "Client"} (${p.payment_method || "Cash"})`;
+        const summary = `Advance - ${customer || "Client"} (${advMethod})`;
 
         allRows.push({
           id: `${p.id}-adv`,
@@ -237,9 +245,7 @@ export default function RevenueExpenses() {
           in_amt,
           out_amt,
           is_expense: false,
-          payment_method: p.payment_method || "Cash",
-          split_cash: Number(p.split_cash) || 0,
-          split_gpay: Number(p.split_gpay) || 0,
+          payment_method: advMethod,
           timestamp: new Date(job?.created_at || todayStr).getTime()
         });
       }
@@ -254,13 +260,7 @@ export default function RevenueExpenses() {
       if (deliveryAmt > 0) {
         const dDate = p.payment_date || (job?.created_at ? job.created_at.split("T")[0] : todayStr);
         const in_amt = deliveryAmt;
-        let out_amt = 0;
-        
-        if (p.payment_method === "GPay" || p.payment_method === "UPI") {
-          out_amt = in_amt;
-        } else if (p.payment_method === "Split") {
-          out_amt = Number(p.split_gpay) || 0;
-        }
+        const out_amt = cashDigitalBreakdown(in_amt, p.payment_method, p.split_cash, p.split_gpay).digital;
 
         const summary = p.payment_method === "Split"
           ? `Delivery Coll. - ${customer || "Client"} (Split: ₹${Number(p.split_cash) || 0} Cash + ₹${Number(p.split_gpay) || 0} GPay)`
@@ -286,11 +286,12 @@ export default function RevenueExpenses() {
     // Salaries paid via "GPay from MD" are direct MD bank transfers and MUST NOT enter the shop ledger!
     salaries.forEach((s: any) => {
       const pMethod = s.payment_method || "Cash";
-      const isCash = pMethod === "Cash" || pMethod.toLowerCase().includes("cash") || pMethod.toLowerCase().includes("drawer");
-      const isMDTransfer = pMethod.toLowerCase().includes("md") || (!isCash && pMethod.toLowerCase().includes("gpay"));
+      const isMDTransfer = pMethod.toLowerCase().includes("md");
 
-      // Only cash from drawer deducts from shop cash book
-      if (!isCash || isMDTransfer) {
+      // Only genuine cash from the drawer deducts from the shop cash book.
+      // "GPay from MD" (and any other digital method) is a direct MD bank
+      // payment and must not touch the drawer.
+      if (isMDTransfer || classifyMethod(pMethod) !== "cash") {
         return;
       }
 
@@ -307,12 +308,12 @@ export default function RevenueExpenses() {
       });
     });
 
-    // Calculate opening balance for selectedDate
+    // Calculate opening balance for selectedDate (true cash-drawer carryover)
     let priorBalance = 0;
     if (selectedDate !== "ALL") {
       allRows.forEach(row => {
         if (row.date < selectedDate) {
-          priorBalance += (row.in_amt - row.out_amt);
+          priorBalance += rowCashImpact(row);
         }
       });
     }
@@ -346,37 +347,38 @@ export default function RevenueExpenses() {
       );
     };
 
-    // 1. Initial Amount
+    // 1. Initial Amount — a logged "Initial Amount" is the morning cash ADDED to
+    // the drawer, so it sits on top of any prior-day carryover rather than
+    // replacing it.
     const initEntry = ledger.find(r => !r.is_expense && isInitialEntry(r.summary));
     const hasInitialEntry = Boolean(initEntry);
-    const initialAmount = hasInitialEntry ? initEntry!.in_amt : openingBalance;
+    const initialAmount = hasInitialEntry ? openingBalance + initEntry!.in_amt : openingBalance;
 
     // 2. Total Revenue & Breakdown (STRICTLY EXCLUDING initial amount / opening cash)
     let totalRevenue = 0;
     let totalCashRev = 0;
     let totalGPay = 0;
-    let totalDirectExpense = 0;
+    let totalDirectExpense = 0; // full business expense (all methods) for the KPI
+    let totalCashExpense = 0;   // drawer-cash portion only, for the closing balance
 
     ledger.forEach(r => {
       if (!r.is_expense && r.in_amt > 0) {
         if (!isInitialEntry(r.summary)) {
+          const { cash, digital } = cashDigitalBreakdown(r.in_amt, r.payment_method, r.split_cash, r.split_gpay);
           totalRevenue += r.in_amt;
-          if (r.payment_method === "Split") {
-            totalCashRev += (r.split_cash ?? (r.in_amt - r.out_amt));
-            totalGPay += (r.split_gpay ?? r.out_amt);
-          } else if (r.payment_method === "GPay" || r.payment_method === "UPI") {
-            totalGPay += r.in_amt;
-          } else {
-            totalCashRev += r.in_amt;
-          }
+          totalCashRev += cash;
+          totalGPay += digital;
         }
       } else if (r.is_expense && r.out_amt > 0) {
+        const { cash } = cashDigitalBreakdown(r.out_amt, r.payment_method, r.split_cash, r.split_gpay);
         totalDirectExpense += r.out_amt;
+        totalCashExpense += cash;
       }
     });
 
-    // 4. Closing Balance (Cash in Drawer) = Initial Amount + Total Revenue - (Total GPay + Total Expense)
-    const closingBalance = initialAmount + totalRevenue - (totalGPay + totalDirectExpense);
+    // 4. Closing Balance (Cash in Drawer) = Initial Cash + Cash Revenue - Cash Expense.
+    // Digital inflows/outflows never touch the drawer, so they are excluded.
+    const closingBalance = initialAmount + totalCashRev - totalCashExpense;
 
     return {
       initialAmount,
@@ -405,14 +407,200 @@ export default function RevenueExpenses() {
       .slice(0, 40);
   }, [expenses, formDate, logViewFilter]);
 
+  const entryForm = (
+    <form onSubmit={handleSubmit(onAddExpense)} className="space-y-4">
+      {/* Transaction Date Field */}
+      <div>
+        <div className="flex items-center justify-between mb-1.5">
+          <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
+            <Calendar className="w-3.5 h-3.5 text-primary" />
+            Transaction Date
+          </label>
+          <div className="flex items-center gap-1">
+            <Button 
+              type="button" 
+              variant="outline" 
+              size="sm" 
+              onClick={() => setValue("date", todayStr)}
+              className={`h-6 px-2 text-[10px] font-bold rounded-lg ${formDate === todayStr ? "border-primary text-primary bg-primary/5" : "text-muted-foreground"}`}
+            >
+              Today
+            </Button>
+            <Button 
+              type="button" 
+              variant="outline" 
+              size="sm" 
+              onClick={() => {
+                const d = new Date();
+                d.setDate(d.getDate() - 1);
+                setValue("date", d.toISOString().split("T")[0]);
+              }}
+              className={`h-6 px-2 text-[10px] font-bold rounded-lg ${
+                (() => {
+                  const d = new Date();
+                  d.setDate(d.getDate() - 1);
+                  return formDate === d.toISOString().split("T")[0];
+                })() ? "border-primary text-primary bg-primary/5" : "text-muted-foreground"
+              }`}
+            >
+              Yesterday
+            </Button>
+          </div>
+        </div>
+        <Input 
+          type="date" 
+          {...register("date", { required: true })} 
+          className="h-10 text-xs font-mono font-bold rounded-xl"
+        />
+        {formDate < todayStr && (
+          <div className="mt-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-[11px] font-medium flex items-center gap-1.5">
+            <span>⚠️</span>
+            <span>Recording entry for past date: <strong className="font-mono font-bold">{formDate}</strong></span>
+          </div>
+        )}
+        {formDate > todayStr && (
+          <div className="mt-1.5 p-2 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-medium flex items-center gap-1.5">
+            <span>ℹ️</span>
+            <span>Recording entry for future date: <strong className="font-mono font-bold">{formDate}</strong></span>
+          </div>
+        )}
+      </div>
+
+      <div>
+        <label className="text-xs font-semibold block mb-1">Transaction Category</label>
+        <div className="grid grid-cols-2 gap-2">
+          <Button 
+            type="button" 
+            variant={watch("type") === "Expense" ? "default" : "outline"} 
+            onClick={() => setValue("type", "Expense")}
+            className={`h-9 text-xs font-bold rounded-xl ${watch("type") === "Expense" ? "bg-rose-600 hover:bg-rose-700 text-white" : ""}`}
+          >
+            Expense (Out)
+          </Button>
+          <Button 
+            type="button" 
+            variant={watch("type") === "Revenue" ? "default" : "outline"} 
+            onClick={() => setValue("type", "Revenue")}
+            className={`h-9 text-xs font-bold rounded-xl ${watch("type") === "Revenue" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}`}
+          >
+            Revenue (In)
+          </Button>
+        </div>
+      </div>
+
+      <div>
+        <label className="text-xs font-semibold block mb-1">Description / Particulars</label>
+        <Input 
+          {...register("description", { required: true })} 
+          placeholder="e.g. Initial Amount, Scrap sales, tea, tools"
+          className="h-10 text-xs rounded-xl"
+        />
+      </div>
+
+      <div>
+        <label className="text-xs font-semibold block mb-1">Payment Method</label>
+        <select 
+          {...register("paymentMethod")} 
+          className="w-full border border-input rounded-xl px-3 bg-background text-xs font-bold h-10 outline-none"
+        >
+          <option value="Cash">Cash</option>
+          <option value="GPay">GPay / UPI</option>
+          <option value="Split">Split (Cash + GPay)</option>
+          <option value="Bank Transfer">Bank Transfer</option>
+          <option value="Other">Other</option>
+        </select>
+      </div>
+
+      {watch("paymentMethod") === "Split" ? (
+        <div className="p-3.5 rounded-xl bg-muted/40 border border-border/80 space-y-3 animate-fadeIn">
+          <div className="flex items-center justify-between">
+            <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
+              <Smartphone className="w-3.5 h-3.5 text-blue-500" />
+              Split {watch("type") === "Revenue" ? "Revenue" : "Expense"} Breakdown
+            </span>
+            <Badge variant="outline" className="text-[10px] font-mono font-bold text-primary border-primary/20 bg-primary/5">
+              Total: {formatCurrency((Number(watch("splitCash")) || 0) + (Number(watch("splitGPay")) || 0))}
+            </Badge>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-1">
+                Cash Portion (₹)
+              </label>
+              <Input 
+                type="number"
+                step="any"
+                {...register("splitCash", {
+                  valueAsNumber: true,
+                  onChange: (e) => {
+                    const cash = Number(e.target.value) || 0;
+                    const gpay = Number(watch("splitGPay")) || 0;
+                    setValue("amount", cash + gpay);
+                  }
+                })}
+                placeholder="0.00"
+                className="h-9 text-xs font-mono font-bold rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-1">
+                GPay Portion (₹)
+              </label>
+              <Input 
+                type="number"
+                step="any"
+                {...register("splitGPay", {
+                  valueAsNumber: true,
+                  onChange: (e) => {
+                    const gpay = Number(e.target.value) || 0;
+                    const cash = Number(watch("splitCash")) || 0;
+                    setValue("amount", cash + gpay);
+                  }
+                })}
+                placeholder="0.00"
+                className="h-9 text-xs font-mono font-bold rounded-xl"
+              />
+            </div>
+          </div>
+          <p className="text-[10px] text-muted-foreground">
+            {watch("type") === "Revenue" ? (
+              <>Full amount of <span className="font-mono font-bold text-foreground">{formatCurrency((Number(watch("splitCash")) || 0) + (Number(watch("splitGPay")) || 0))}</span> is recorded as Revenue, but only the <span className="font-mono font-bold text-emerald-600">{formatCurrency(Number(watch("splitCash")) || 0)}</span> cash portion enters the drawer.</>
+            ) : (
+              <>Full amount of <span className="font-mono font-bold text-foreground">{formatCurrency((Number(watch("splitCash")) || 0) + (Number(watch("splitGPay")) || 0))}</span> is recorded as Expense, but only the <span className="font-mono font-bold text-rose-600">{formatCurrency(Number(watch("splitCash")) || 0)}</span> cash portion leaves the drawer.</>
+            )}
+          </p>
+        </div>
+      ) : (
+        <div>
+          <label className="text-xs font-semibold block mb-1">Amount (₹)</label>
+          <Input 
+            type="number"
+            step="any"
+            {...register("amount", { required: true, min: 1 })} 
+            placeholder="0.00"
+            className="h-10 text-sm font-mono font-bold rounded-xl"
+          />
+        </div>
+      )}
+
+      <Button 
+        type="submit" 
+        disabled={addExpenseMutation.isPending}
+        className="w-full h-11 font-bold text-xs uppercase tracking-wider rounded-xl bg-primary text-primary-foreground shadow-md shadow-primary/20"
+      >
+        Record Entry
+      </Button>
+    </form>
+  );
+
   return (
     <div className="space-y-6 max-w-[1300px] mx-auto pb-16">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
               Daily Cash Flow Ledger
             </h1>
           </div>
@@ -516,7 +704,7 @@ export default function RevenueExpenses() {
           </div>
           <p className="text-[10px] text-muted-foreground flex items-center justify-between">
             <span>Cash in drawer</span>
-            <span className="font-mono text-[9px] opacity-75">Rev - (GPay + Exp)</span>
+            <span className="font-mono text-[9px] opacity-75">Cash Rev − Cash Exp</span>
           </p>
         </Card>
       </div>
@@ -552,16 +740,6 @@ export default function RevenueExpenses() {
           Record Expense / Revenue
         </button>
 
-        <Link to="/salary" className="ml-auto">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-8 text-xs font-bold rounded-xl flex items-center gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
-          >
-            <Users className="w-3.5 h-3.5" />
-            Staff Salary & Payroll →
-          </Button>
-        </Link>
       </div>
 
       {/* TAB 1: DAILY CASH BOOK LEDGER */}
@@ -726,192 +904,7 @@ export default function RevenueExpenses() {
               </CardTitle>
             </CardHeader>
             <CardContent className="p-5">
-              <form onSubmit={handleSubmit(onAddExpense)} className="space-y-4">
-                {/* Transaction Date Field */}
-                <div>
-                  <div className="flex items-center justify-between mb-1.5">
-                    <label className="text-xs font-semibold text-foreground flex items-center gap-1.5">
-                      <Calendar className="w-3.5 h-3.5 text-primary" />
-                      Transaction Date
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <Button 
-                        type="button" 
-                        variant="outline" 
-                        size="sm" 
-                        onClick={() => setValue("date", todayStr)}
-                        className={`h-6 px-2 text-[10px] font-bold rounded-lg ${formDate === todayStr ? "border-primary text-primary bg-primary/5" : "text-muted-foreground"}`}
-                      >
-                        Today
-                      </Button>
-                      <Button 
-                        type="button" 
-                        variant="outline" 
-                        size="sm" 
-                        onClick={() => {
-                          const d = new Date();
-                          d.setDate(d.getDate() - 1);
-                          setValue("date", d.toISOString().split("T")[0]);
-                        }}
-                        className={`h-6 px-2 text-[10px] font-bold rounded-lg ${
-                          (() => {
-                            const d = new Date();
-                            d.setDate(d.getDate() - 1);
-                            return formDate === d.toISOString().split("T")[0];
-                          })() ? "border-primary text-primary bg-primary/5" : "text-muted-foreground"
-                        }`}
-                      >
-                        Yesterday
-                      </Button>
-                    </div>
-                  </div>
-                  <Input 
-                    type="date" 
-                    {...register("date", { required: true })} 
-                    className="h-10 text-xs font-mono font-bold rounded-xl"
-                  />
-                  {formDate < todayStr && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-amber-500/10 border border-amber-500/20 text-amber-600 dark:text-amber-400 text-[11px] font-medium flex items-center gap-1.5">
-                      <span>⚠️</span>
-                      <span>Recording entry for past date: <strong className="font-mono font-bold">{formDate}</strong></span>
-                    </div>
-                  )}
-                  {formDate > todayStr && (
-                    <div className="mt-1.5 p-2 rounded-lg bg-blue-500/10 border border-blue-500/20 text-blue-600 dark:text-blue-400 text-[11px] font-medium flex items-center gap-1.5">
-                      <span>ℹ️</span>
-                      <span>Recording entry for future date: <strong className="font-mono font-bold">{formDate}</strong></span>
-                    </div>
-                  )}
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold block mb-1">Transaction Category</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <Button 
-                      type="button" 
-                      variant={watch("type") === "Expense" ? "default" : "outline"} 
-                      onClick={() => {
-                        setValue("type", "Expense");
-                        if (watch("paymentMethod") === "Split") {
-                          setValue("paymentMethod", "Cash");
-                        }
-                      }}
-                      className={`h-9 text-xs font-bold rounded-xl ${watch("type") === "Expense" ? "bg-rose-600 hover:bg-rose-700 text-white" : ""}`}
-                    >
-                      Expense (Out)
-                    </Button>
-                    <Button 
-                      type="button" 
-                      variant={watch("type") === "Revenue" ? "default" : "outline"} 
-                      onClick={() => setValue("type", "Revenue")}
-                      className={`h-9 text-xs font-bold rounded-xl ${watch("type") === "Revenue" ? "bg-emerald-600 hover:bg-emerald-700 text-white" : ""}`}
-                    >
-                      Revenue (In)
-                    </Button>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold block mb-1">Description / Particulars</label>
-                  <Input 
-                    {...register("description", { required: true })} 
-                    placeholder="e.g. Initial Amount, Scrap sales, tea, tools"
-                    className="h-10 text-xs rounded-xl"
-                  />
-                </div>
-
-                <div>
-                  <label className="text-xs font-semibold block mb-1">Payment Method</label>
-                  <select 
-                    {...register("paymentMethod")} 
-                    className="w-full border border-input rounded-xl px-3 bg-background text-xs font-bold h-10 outline-none"
-                  >
-                    <option value="Cash">Cash</option>
-                    <option value="GPay">GPay / UPI</option>
-                    {watch("type") === "Revenue" && (
-                      <option value="Split">Split (Cash + GPay)</option>
-                    )}
-                    <option value="Bank Transfer">Bank Transfer</option>
-                    <option value="Other">Other</option>
-                  </select>
-                </div>
-
-                {watch("paymentMethod") === "Split" ? (
-                  <div className="p-3.5 rounded-xl bg-muted/40 border border-border/80 space-y-3 animate-fadeIn">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
-                        <Smartphone className="w-3.5 h-3.5 text-blue-500" />
-                        Split Revenue Breakdown
-                      </span>
-                      <Badge variant="outline" className="text-[10px] font-mono font-bold text-primary border-primary/20 bg-primary/5">
-                        Total: {formatCurrency((Number(watch("splitCash")) || 0) + (Number(watch("splitGPay")) || 0))}
-                      </Badge>
-                    </div>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-1">
-                          Cash Portion (₹)
-                        </label>
-                        <Input 
-                          type="number"
-                          step="any"
-                          {...register("splitCash", {
-                            valueAsNumber: true,
-                            onChange: (e) => {
-                              const cash = Number(e.target.value) || 0;
-                              const gpay = Number(watch("splitGPay")) || 0;
-                              setValue("amount", cash + gpay);
-                            }
-                          })}
-                          placeholder="0.00"
-                          className="h-9 text-xs font-mono font-bold rounded-xl"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] font-bold uppercase text-muted-foreground block mb-1">
-                          GPay Portion (₹)
-                        </label>
-                        <Input 
-                          type="number"
-                          step="any"
-                          {...register("splitGPay", {
-                            valueAsNumber: true,
-                            onChange: (e) => {
-                              const gpay = Number(e.target.value) || 0;
-                              const cash = Number(watch("splitCash")) || 0;
-                              setValue("amount", cash + gpay);
-                            }
-                          })}
-                          placeholder="0.00"
-                          className="h-9 text-xs font-mono font-bold rounded-xl"
-                        />
-                      </div>
-                    </div>
-                    <p className="text-[10px] text-muted-foreground">
-                      Full amount of <span className="font-mono font-bold text-foreground">{formatCurrency((Number(watch("splitCash")) || 0) + (Number(watch("splitGPay")) || 0))}</span> enters Revenue (Inflow), and <span className="font-mono font-bold text-blue-500">{formatCurrency(Number(watch("splitGPay")) || 0)}</span> is deducted in Outflow/Expense.
-                    </p>
-                  </div>
-                ) : (
-                  <div>
-                    <label className="text-xs font-semibold block mb-1">Amount (₹)</label>
-                    <Input 
-                      type="number"
-                      step="any"
-                      {...register("amount", { required: true, min: 1 })} 
-                      placeholder="0.00"
-                      className="h-10 text-sm font-mono font-bold rounded-xl"
-                    />
-                  </div>
-                )}
-
-                <Button 
-                  type="submit" 
-                  disabled={addExpenseMutation.isPending}
-                  className="w-full h-11 font-bold text-xs uppercase tracking-wider rounded-xl bg-primary text-primary-foreground shadow-md shadow-primary/20"
-                >
-                  Record Entry
-                </Button>
-              </form>
+              {entryForm}
             </CardContent>
           </Card>
 
@@ -1002,6 +995,16 @@ export default function RevenueExpenses() {
           </div>
         </div>
       )}
+
+      {/* Add Entry pop-up */}
+      <Dialog open={isEntryOpen} onOpenChange={setIsEntryOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl max-h-[92vh] overflow-y-auto">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Log New Expense / Revenue</DialogTitle>
+          </DialogHeader>
+          {entryForm}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

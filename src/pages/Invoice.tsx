@@ -91,9 +91,9 @@ export default function Invoice() {
 
       await localInvoiceDB.save(payload);
 
-      // If new, increment next invoice number in local DB
+      // If new, advance the sequence past the number actually used on this invoice
       if (id === 'new') {
-        await localInvoiceDB.incrementInvoiceNumber();
+        await localInvoiceDB.incrementInvoiceNumber(details.invoiceNo);
       }
 
       toast({ title: 'Success', description: 'Invoice saved locally!' });

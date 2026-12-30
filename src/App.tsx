@@ -3,6 +3,7 @@ import {
   createBrowserRouter, 
   RouterProvider, 
   Navigate,
+  useLocation,
   useRouteError
 } from "react-router-dom";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -17,12 +18,11 @@ import { Loader2, AlertTriangle } from "lucide-react";
 
 // Lazy-loaded application pages for optimized code splitting
 const Dashboard = React.lazy(() => import("@/pages/Dashboard"));
+const Jobs = React.lazy(() => import("@/pages/Jobs"));
 const ServiceJobForm = React.lazy(() => import("@/pages/ServiceJobForm"));
-const Reports = React.lazy(() => import("@/pages/Reports"));
 const RevenueExpenses = React.lazy(() => import("@/pages/RevenueExpenses"));
 const Delivery = React.lazy(() => import("@/pages/Delivery"));
 const Stock = React.lazy(() => import("@/pages/Stock"));
-const Salary = React.lazy(() => import("@/pages/Salary"));
 const Attendance = React.lazy(() => import("@/pages/Attendance"));
 const InvoiceList = React.lazy(() => import("@/pages/InvoiceList"));
 const Invoice = React.lazy(() => import("@/pages/Invoice"));
@@ -38,6 +38,11 @@ const queryClient = new QueryClient({
   },
 });
 
+function ReportsRedirect() {
+  const location = useLocation();
+  return <Navigate to={{ pathname: "/", search: location.search }} replace />;
+}
+
 // ============================================================================
 // ROUTING TOPOLOGY
 // ============================================================================
@@ -49,14 +54,14 @@ const systemRouterTopology = createBrowserRouter([
     children: [
       { index: true, element: <Dashboard /> },
       { path: "dashboard", element: <Dashboard /> },
-      { path: "jobs", element: <ServiceJobForm /> },
+      { path: "jobs", element: <Jobs /> },
+      { path: "jobs/new", element: <ServiceJobForm /> },
       { path: "billing", element: <ServiceJobForm /> },
       { path: "edit-job/:id", element: <ServiceJobForm /> },
       { path: "delivery", element: <Delivery /> },
       { path: "stock", element: <Stock /> },
-      { path: "reports", element: <Reports /> },
+      { path: "reports", element: <ReportsRedirect /> },
       { path: "revenue", element: <RevenueExpenses /> },
-      { path: "salary", element: <Salary /> },
       { path: "attendance", element: <Attendance /> },
       { path: "invoice", element: <InvoiceList /> },
       { path: "invoice/:id", element: <Invoice /> },

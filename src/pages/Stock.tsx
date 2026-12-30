@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { localDB, generateId } from "@/lib/localDB";
 import {
@@ -6,11 +6,12 @@ import {
   findDuplicateStockItem,
   StockRecord,
 } from "@/lib/inventoryService";
+import { planStockImport, StockImportPlan, toStockCsv } from "@/lib/stockCsv";
 import { useAuth } from "@/context/AuthContext";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Card } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import {
@@ -38,6 +39,8 @@ import {
   Plus,
   History,
   PackageCheck,
+  Download,
+  Upload,
 } from "lucide-react";
 import {
   Dialog,
@@ -66,13 +69,10 @@ interface StockMovement {
 }
 
 interface StockFormValues {
-  item: string;
-  buyed_from: string;
   quantity: number;
   supported_model: string;
   box_no: string;
   min_stock_level: number;
-  cost_price: number;
 }
 
 interface EditingStockState extends StockItem {
@@ -86,6 +86,10 @@ type HealthFilter = "ALL" | "IN_STOCK" | "LOW_STOCK" | "SHORTAGE";
 
 const PART_TYPES = ["Display", "CC", "Battery", "IC", "Camera", "Speaker"];
 const SUPPLIERS = ["Kaveri", "Surya", "Bangalore", "Cell Care", "Local"];
+// The add form no longer asks for these
+const NEW_ITEM_CATEGORY = "Display";
+const NEW_ITEM_SUPPLIER = "Local";
+const EMPTY_FORM: StockFormValues = { quantity: 1, supported_model: "", box_no: "", min_stock_level: 2 };
 
 export default function Stock() {
   const { toast } = useToast();
@@ -100,8 +104,7 @@ export default function Stock() {
   const [healthFilter, setHealthFilter] = useState<HealthFilter>("ALL");
   const [activeTab, setActiveTab] = useState<"catalog" | "history">("catalog");
 
-  const [customPartMode, setCustomPartMode] = useState(false);
-  const [customSupplierMode, setCustomSupplierMode] = useState(false);
+  const [isAddOpen, setIsAddOpen] = useState(false);
 
   const [editingItem, setEditingItem] = useState<EditingStockState | null>(null);
   const [editCustomPartMode, setEditCustomPartMode] = useState(false);
@@ -112,20 +115,8 @@ export default function Stock() {
     register,
     handleSubmit,
     reset,
-    watch,
-    setValue,
     formState: { errors },
-  } = useForm<StockFormValues>({
-    defaultValues: {
-      item: "Display",
-      buyed_from: "Kaveri",
-      quantity: 1,
-      supported_model: "",
-      box_no: "",
-      min_stock_level: 2,
-      cost_price: 0,
-    },
-  });
+  } = useForm<StockFormValues>({ defaultValues: EMPTY_FORM });
 
   const { data: stocks = [], isLoading } = useQuery({
     queryKey: ["stocks"],
@@ -151,19 +142,17 @@ export default function Stock() {
 
   const addStockMutation = useMutation({
     mutationFn: async (values: StockFormValues) => {
-      const itemName = values.item.trim();
-      const supplierName = (values.buyed_from || "Local").trim() || "Local";
+      const itemName = NEW_ITEM_CATEGORY;
+      const supplierName = NEW_ITEM_SUPPLIER;
       const modelName = (values.supported_model || "").trim();
       const boxNo = (values.box_no || "").trim();
       const parsedQty = Number(values.quantity);
       const addedQty = Number.isFinite(parsedQty) ? Math.max(1, Math.trunc(parsedQty)) : 1;
       const parsedMin = Number(values.min_stock_level);
       const minLevel = Number.isFinite(parsedMin) ? Math.max(0, Math.trunc(parsedMin)) : 2;
-      const parsedCost = Number(values.cost_price);
-      const costPrice = Number.isFinite(parsedCost) ? Math.max(0, parsedCost) : 0;
-
       const currentStocks = (await localDB.stock.getAll()) as StockItem[];
-      const existing = findDuplicateStockItem(currentStocks, {
+      const sameVendor = currentStocks.map((s) => ({ ...s, buyed_from: supplierName }));
+      const existing = findDuplicateStockItem(sameVendor, {
         item: itemName,
         buyed_from: supplierName,
         supported_model: modelName,
@@ -189,7 +178,7 @@ export default function Stock() {
         supported_model: modelName,
         box_no: boxNo,
         min_stock_level: minLevel,
-        cost_price: costPrice,
+        cost_price: 0,
         created_at: now,
         updated_at: now,
       };
@@ -225,17 +214,8 @@ export default function Stock() {
           ? `Added +${result.addedQty} unit(s) to ${result.item.item}${result.item.supported_model ? ` (${result.item.supported_model})` : ""}.`
           : "The item has been added to inventory.",
       });
-      setCustomPartMode(false);
-      setCustomSupplierMode(false);
-      reset({
-        item: "Display",
-        buyed_from: "Kaveri",
-        quantity: 1,
-        supported_model: "",
-        box_no: "",
-        min_stock_level: 2,
-        cost_price: 0,
-      });
+      setIsAddOpen(false);
+      reset(EMPTY_FORM);
     },
     onError: (err: any) => {
       toast({
@@ -281,7 +261,13 @@ export default function Stock() {
       if (!Number.isFinite(parsedQty)) {
         throw new Error("Enter a valid stock quantity.");
       }
-      const targetQty = Math.trunc(parsedQty);
+      let targetQty = Math.trunc(parsedQty);
+      // Prevent setting a NEW negative on-hand via raw entry, while leaving an
+      // unchanged tracked -1 shortage row intact (metadata-only edits).
+      const originalQty = Math.trunc(Number(updatedItem.originalQuantity) || 0);
+      if (targetQty < 0 && targetQty !== originalQty) {
+        targetQty = 0;
+      }
 
       const parsedMin =
         updatedItem.minLevelDraft.trim() === ""
@@ -373,6 +359,76 @@ export default function Stock() {
     },
     onSettled: () => {
       setAdjustingId(null);
+    },
+  });
+
+  const fileInput = useRef<HTMLInputElement>(null);
+  const [importPlan, setImportPlan] = useState<StockImportPlan | null>(null);
+
+  const handleExport = () => {
+    // Leading BOM so Excel reads the file as UTF-8
+    const blob = new Blob(["\uFEFF" + toStockCsv(stocks)], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `stock-${new Date().toISOString().split("T")[0]}.csv`;
+    link.click();
+    URL.revokeObjectURL(url);
+  };
+
+  const handleImportFile = async (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = ""; // allow choosing the same file again
+    if (!file) return;
+    try {
+      const current = (await localDB.stock.getAll()) as StockItem[];
+      setImportPlan(planStockImport(await file.text(), current));
+    } catch (err: any) {
+      toast({ variant: "destructive", title: "Import Failed", description: err?.message || "Could not read the file." });
+    }
+  };
+
+  const importMutation = useMutation({
+    mutationFn: async (plan: StockImportPlan) => {
+      for (const row of plan.adds) {
+        const now = new Date().toISOString();
+        const id = generateId();
+        await localDB.stock.insert({ ...row, id, created_at: now, updated_at: now });
+        try {
+          await localDB.stock_movements.insert({
+            id: generateId(), stock_id: id, part_name: row.item, supported_model: row.supported_model || null,
+            supplier: row.buyed_from, delta: row.quantity, previous_quantity: 0, new_quantity: row.quantity,
+            reason: "Imported from CSV", performed_by: operatorName, created_at: now,
+          });
+        } catch {
+          // Ignore if stock_movements table hasn't been created yet
+        }
+      }
+      for (const { id, fields, quantity } of plan.updates) {
+        if (Object.keys(fields).length > 0) await localDB.stock.update(id, fields);
+        if (quantity !== undefined) {
+          const fresh = await localDB.stock.getById(id);
+          const delta = quantity - (Number(fresh?.quantity) || 0);
+          if (delta !== 0) {
+            await adjustStockWithLog({ stockId: id, delta, reason: "Imported from CSV", performedBy: operatorName });
+          }
+        }
+      }
+    },
+    onSuccess: (_, plan) => {
+      toast({ title: "Import Complete", description: `${plan.adds.length} added, ${plan.updates.length} updated.` });
+    },
+    onError: (err: any) => {
+      toast({
+        variant: "destructive",
+        title: "Import Stopped",
+        description: `${err?.message || "Could not save."} Some rows may already be saved; import the same file again to finish.`,
+      });
+    },
+    onSettled: () => {
+      setImportPlan(null);
+      queryClient.invalidateQueries({ queryKey: ["stocks"] });
+      queryClient.invalidateQueries({ queryKey: ["stockMovements"] });
     },
   });
 
@@ -494,8 +550,8 @@ export default function Stock() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
+            <span className="w-2 h-2 rounded-full bg-primary" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
               Spare Parts & Inventory Management
             </h1>
           </div>
@@ -559,231 +615,9 @@ export default function Stock() {
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        {/* ADD STOCK FORM CARD */}
-        <div className="lg:col-span-1 space-y-6">
-          <Card className="cockpit-card rounded-2xl overflow-hidden">
-            <CardHeader className="p-4 border-b border-border/60 bg-muted/20 flex flex-row items-center gap-2">
-              <PlusCircle className="w-4 h-4 text-primary" />
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
-                Add Inventory Item
-              </CardTitle>
-            </CardHeader>
-            <CardContent className="p-5">
-              <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
-                {/* Part Type Selection */}
-                <div>
-                  <label className="text-xs font-semibold block mb-1.5 text-foreground">
-                    Spare Part Category <span className="text-rose-500">*</span>
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {PART_TYPES.map((part) => {
-                      const isSelected = !customPartMode && watch("item") === part;
-                      return (
-                        <button
-                          key={part}
-                          type="button"
-                          onClick={() => {
-                            setCustomPartMode(false);
-                            setValue("item", part, { shouldValidate: true });
-                          }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                            isSelected
-                              ? "bg-primary text-primary-foreground shadow-xs shadow-primary/20"
-                              : "bg-muted/50 border border-border/60 text-muted-foreground hover:bg-muted"
-                          }`}
-                        >
-                          {part}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomPartMode(true);
-                        if (PART_TYPES.includes(watch("item"))) {
-                          setValue("item", "", { shouldValidate: false });
-                        }
-                      }}
-                      className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-all ${
-                        customPartMode
-                          ? "bg-primary text-primary-foreground shadow-xs shadow-primary/20"
-                          : "bg-muted/50 border border-dashed border-border text-muted-foreground hover:bg-muted"
-                      }`}
-                    >
-                      + Custom
-                    </button>
-                  </div>
-                  {customPartMode ? (
-                    <Input
-                      {...register("item", { required: "Item name is required" })}
-                      placeholder="e.g. Back Glass, Mic, Hinge"
-                      className="mt-2 h-9 text-xs rounded-xl"
-                    />
-                  ) : (
-                    <input
-                      type="hidden"
-                      {...register("item", { required: "Item name is required" })}
-                    />
-                  )}
-                  {errors.item && (
-                    <p className="text-[10px] text-rose-500 mt-1">{errors.item.message}</p>
-                  )}
-                </div>
-
-                {/* Supplier Selection */}
-                <div>
-                  <label className="text-xs font-semibold block mb-1.5 text-foreground">
-                    Purchased From (Vendor)
-                  </label>
-                  <div className="flex flex-wrap gap-1.5">
-                    {SUPPLIERS.map((sup) => {
-                      const isSelected = !customSupplierMode && watch("buyed_from") === sup;
-                      return (
-                        <button
-                          key={sup}
-                          type="button"
-                          onClick={() => {
-                            setCustomSupplierMode(false);
-                            setValue("buyed_from", sup);
-                          }}
-                          className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                            isSelected
-                              ? "bg-indigo-600 text-white shadow-xs"
-                              : "bg-muted/40 border border-border text-muted-foreground hover:bg-muted"
-                          }`}
-                        >
-                          {sup}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomSupplierMode(true);
-                        if (SUPPLIERS.includes(watch("buyed_from"))) {
-                          setValue("buyed_from", "");
-                        }
-                      }}
-                      className={`px-3 py-1 rounded-lg text-xs font-bold transition-all ${
-                        customSupplierMode
-                          ? "bg-indigo-600 text-white shadow-xs"
-                          : "bg-muted/40 border border-dashed border-border text-muted-foreground hover:bg-muted"
-                      }`}
-                    >
-                      + Custom
-                    </button>
-                  </div>
-                  {customSupplierMode ? (
-                    <Input
-                      {...register("buyed_from")}
-                      placeholder="Enter vendor name"
-                      className="mt-2 h-9 text-xs rounded-xl"
-                    />
-                  ) : (
-                    <input type="hidden" {...register("buyed_from")} />
-                  )}
-                </div>
-
-                {/* Quantity & Low-Stock Threshold */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
-                      Quantity <span className="text-rose-500">*</span>
-                    </label>
-                    <Input
-                      type="number"
-                      step={1}
-                      {...register("quantity", {
-                        required: "Quantity is required",
-                        min: { value: 1, message: "Minimum 1" },
-                        valueAsNumber: true,
-                      })}
-                      placeholder="1"
-                      className="h-10 text-xs font-mono font-bold rounded-xl"
-                    />
-                    {errors.quantity && (
-                      <p className="text-[10px] text-rose-500 mt-1">
-                        {errors.quantity.message}
-                      </p>
-                    )}
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
-                      Low Alert At
-                    </label>
-                    <Input
-                      type="number"
-                      step={1}
-                      min={0}
-                      {...register("min_stock_level", { min: 0, valueAsNumber: true })}
-                      placeholder="2"
-                      className="h-10 text-xs font-mono font-bold rounded-xl"
-                    />
-                  </div>
-                </div>
-
-                {/* Supported Model */}
-                <div>
-                  <label className="text-xs font-semibold block mb-1 text-foreground">
-                    Compatible Device Model
-                  </label>
-                  <Input
-                    {...register("supported_model")}
-                    placeholder="e.g. iPhone 13, Galaxy S21"
-                    className="h-10 text-xs rounded-xl font-medium"
-                  />
-                </div>
-
-                {/* Box / Bin Location & Unit Cost */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
-                      Storage Box / Bin #
-                    </label>
-                    <Input
-                      {...register("box_no")}
-                      placeholder="e.g. Box A-3"
-                      className="h-10 text-xs rounded-xl font-mono"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
-                      Unit Cost (₹)
-                    </label>
-                    <Input
-                      type="number"
-                      step="any"
-                      min={0}
-                      {...register("cost_price", { min: 0, valueAsNumber: true })}
-                      placeholder="0"
-                      className="h-10 text-xs font-mono rounded-xl"
-                    />
-                  </div>
-                </div>
-
-                <Button
-                  type="submit"
-                  disabled={addStockMutation.isPending}
-                  className="w-full h-11 text-xs font-bold uppercase tracking-wider rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md shadow-blue-500/20"
-                >
-                  {addStockMutation.isPending ? (
-                    <span className="flex items-center gap-2">
-                      <Loader2 className="w-4 h-4 animate-spin" /> Saving...
-                    </span>
-                  ) : (
-                    "Save to Inventory"
-                  )}
-                </Button>
-              </form>
-            </CardContent>
-          </Card>
-        </div>
-
+      <div>
         {/* INVENTORY DATA TABLE & MOVEMENT HISTORY */}
-        <div className="lg:col-span-2 space-y-4">
+        <div className="space-y-4">
           <Tabs
             value={activeTab}
             onValueChange={(val) => setActiveTab(val as "catalog" | "history")}
@@ -803,7 +637,8 @@ export default function Stock() {
                     </TabsTrigger>
                   </TabsList>
 
-                  <div className="relative w-full sm:w-64">
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                  <div className="relative flex-1 sm:w-56">
                     <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-muted-foreground" />
                     <Input
                       placeholder="Search item, vendor, model, bin..."
@@ -811,6 +646,25 @@ export default function Stock() {
                       onChange={(e) => setSearch(e.target.value)}
                       className="h-8 pl-8 text-xs rounded-xl bg-background"
                     />
+                  </div>
+                  <Button type="button" variant="outline" size="sm" onClick={handleExport} disabled={stocks.length === 0} className="h-8 gap-1.5 text-xs font-bold rounded-xl">
+                    <Download className="w-3.5 h-3.5" />
+                    Export
+                  </Button>
+                  <Button type="button" variant="outline" size="sm" onClick={() => fileInput.current?.click()} className="h-8 gap-1.5 text-xs font-bold rounded-xl">
+                    <Upload className="w-3.5 h-3.5" />
+                    Import
+                  </Button>
+                  <input ref={fileInput} type="file" accept=".csv,text/csv" onChange={handleImportFile} className="hidden" aria-label="Import stock CSV file" />
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => setIsAddOpen(true)}
+                    className="h-8 gap-1.5 text-xs font-bold rounded-xl whitespace-nowrap"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    Add Inventory Item
+                  </Button>
                   </div>
                 </div>
 
@@ -1136,6 +990,124 @@ export default function Stock() {
           </Tabs>
         </div>
       </div>
+
+      {/* Import preview: nothing is saved until confirmed */}
+      <Dialog open={!!importPlan} onOpenChange={(open) => !open && !importMutation.isPending && setImportPlan(null)}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Import Stock</DialogTitle>
+          </DialogHeader>
+          {importPlan && (
+            <div className="space-y-3 text-sm">
+              <p><strong>{importPlan.adds.length}</strong> new, <strong>{importPlan.updates.length}</strong> to update, <strong>{importPlan.unchanged}</strong> unchanged.</p>
+              <p className="text-xs text-muted-foreground">Quantities in the file replace the current ones. Items not in the file are kept.</p>
+              {importPlan.errors.length > 0 && (
+                <div className="max-h-40 overflow-y-auto rounded-lg border border-rose-500/30 bg-rose-500/10 p-2 text-xs text-rose-600">
+                  <p className="font-bold">{importPlan.errors.length} problem(s), these rows will be skipped:</p>
+                  {importPlan.errors.map((e) => <p key={e}>{e}</p>)}
+                </div>
+              )}
+            </div>
+          )}
+          <DialogFooter className="gap-2">
+            <Button type="button" variant="outline" onClick={() => setImportPlan(null)} disabled={importMutation.isPending}>Cancel</Button>
+            <Button
+              type="button"
+              onClick={() => importPlan && importMutation.mutate(importPlan)}
+              disabled={importMutation.isPending || !importPlan || importPlan.adds.length + importPlan.updates.length === 0}
+            >
+              {importMutation.isPending ? <Loader2 className="w-4 h-4 animate-spin" /> : "Import"}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Add Inventory Item Dialog */}
+      <Dialog open={isAddOpen} onOpenChange={setIsAddOpen}>
+        <DialogContent className="sm:max-w-md rounded-2xl">
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Add Inventory Item</DialogTitle>
+          </DialogHeader>
+          <form onSubmit={handleSubmit(onSubmit)} className="space-y-4">
+                {/* Quantity & Low-Stock Threshold */}
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold block mb-1 text-foreground">
+                      Quantity <span className="text-rose-500">*</span>
+                    </label>
+                    <Input
+                      type="number"
+                      step={1}
+                      {...register("quantity", {
+                        required: "Quantity is required",
+                        min: { value: 1, message: "Minimum 1" },
+                        valueAsNumber: true,
+                      })}
+                      placeholder="1"
+                      className="h-10 text-xs font-mono font-bold rounded-xl"
+                    />
+                    {errors.quantity && (
+                      <p className="text-[10px] text-rose-500 mt-1">
+                        {errors.quantity.message}
+                      </p>
+                    )}
+                  </div>
+
+                  <div>
+                    <label className="text-xs font-semibold block mb-1 text-foreground">
+                      Low Alert At
+                    </label>
+                    <Input
+                      type="number"
+                      step={1}
+                      min={0}
+                      {...register("min_stock_level", { min: 0, valueAsNumber: true })}
+                      placeholder="2"
+                      className="h-10 text-xs font-mono font-bold rounded-xl"
+                    />
+                  </div>
+                </div>
+
+                {/* Supported Model */}
+                <div>
+                  <label className="text-xs font-semibold block mb-1 text-foreground">
+                    Compatible Device Model
+                  </label>
+                  <Input
+                    {...register("supported_model")}
+                    placeholder="e.g. iPhone 13, Galaxy S21"
+                    className="h-10 text-xs rounded-xl font-medium"
+                  />
+                </div>
+
+                {/* Box / Bin Location */}
+                  <div>
+                    <label className="text-xs font-semibold block mb-1 text-foreground">
+                      Storage Box / Bin #
+                    </label>
+                    <Input
+                      {...register("box_no")}
+                      placeholder="e.g. Box A-3"
+                      className="h-10 text-xs rounded-xl font-mono"
+                    />
+                  </div>
+
+                <Button
+                  type="submit"
+                  disabled={addStockMutation.isPending}
+                  className="w-full h-11 text-xs font-bold uppercase tracking-wider rounded-xl bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white shadow-md shadow-blue-500/20"
+                >
+                  {addStockMutation.isPending ? (
+                    <span className="flex items-center gap-2">
+                      <Loader2 className="w-4 h-4 animate-spin" /> Saving...
+                    </span>
+                  ) : (
+                    "Save to Inventory"
+                  )}
+                </Button>
+          </form>
+        </DialogContent>
+      </Dialog>
 
       {/* Edit Stock Item Modal Dialog */}
       {editingItem && (

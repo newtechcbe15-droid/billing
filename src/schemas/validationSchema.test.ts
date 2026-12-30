@@ -50,7 +50,7 @@ describe('serviceJobSchema Validation Tests', () => {
       model: 'Galaxy S21',
       complaint: 'Screen is cracked',
       technicianAssigned: 'Suresh',
-      status: 'Returned', // Status is returned but no reason provided
+      status: 'Return', // Status is Return but no reason provided
       estimatedAmount: 5000,
       billedBy: 'Admin'
     };

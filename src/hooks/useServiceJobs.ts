@@ -1,5 +1,6 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { localDB, generateId } from "@/lib/localDB";
+import { computeBilling } from "@/lib/utils";
 import { ServiceJobFormValues } from "@/schemas/validationSchema";
 import { useToast } from "@/hooks/use-toast";
 
@@ -24,7 +25,7 @@ export interface ServiceJobPayload extends ServiceJobFormValues {
     tax_percentage: number;
     balance_due: number;
     payment_status: "Paid" | "Partially Paid" | "Unpaid";
-    payment_method: "Cash" | "UPI" | "Card" | "Bank Transfer";
+    payment_method: "Cash" | "GPay" | "UPI" | "Card" | "Bank Transfer" | "Split";
   } | null;
   warranties?: {
     id: string;
@@ -146,19 +147,29 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
         const customers = await localDB.customers.getAll();
         
         let customer = customers.find((c: any) => c.mobile_number === values.mobileNumber);
-        
+
+        const customerFields = {
+          name: values.customerName,
+          mobile_number: values.mobileNumber,
+          alternative_number: values.alternativeNumber || null,
+          email: values.email || null,
+          address: values.address || "Not Provided",
+          gst_number: values.gstNumber || null,
+          customer_notes: values.customerNotes || null,
+        };
+
         if (!customer) {
-          customer = {
-            id: generateId(),
-            name: values.customerName,
-            mobile_number: values.mobileNumber,
-            alternative_number: values.alternativeNumber || null,
-            email: values.email || null,
-            address: values.address || "Not Provided",
-            gst_number: values.gstNumber || null,
-            customer_notes: values.customerNotes || null,
-          };
+          customer = { id: generateId(), ...customerFields };
           await localDB.customers.insert(customer);
+        } else {
+          // Returning customer: persist any edits made at intake instead of
+          // discarding them.
+          // Only overwrite what was actually entered, so fields the form no
+          // longer shows (address, alternative number) are never blanked.
+          const entered = Object.fromEntries(
+            Object.entries(customerFields).filter(([, v]) => v && v !== "Not Provided")
+          );
+          await localDB.customers.update(customer.id, entered);
         }
 
         const now = new Date().toISOString();
@@ -186,6 +197,9 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
         };
         await localDB.jobs.insert(newJob);
 
+        const billing = computeBilling(values);
+        const intakeDate = (values.jobDate || now).split("T")[0];
+        const collectedAtIntake = (Number(values.advancePaid) || 0) + (Number(values.amountCollected) || 0) > 0;
         const newPayment = {
           id: generateId(),
           job_id: newJob.id,
@@ -195,6 +209,13 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
           discount: values.discount,
           tax_percentage: values.taxPercentage,
           payment_method: values.paymentMethod,
+          split_cash: values.paymentMethod === "Split" ? values.splitCashAmount : 0,
+          split_gpay: values.paymentMethod === "Split" ? values.splitGPayAmount : 0,
+          balance_due: billing.balanceDue,
+          payment_status: billing.status,
+          // Stamp intake collections with the intake date so the cash ledger and
+          // dashboard attribute them to the day they were actually taken.
+          payment_date: collectedAtIntake ? intakeDate : null,
         };
         await localDB.payments.insert(newPayment);
 
@@ -223,7 +244,7 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
     return useMutation({
       mutationKey: ["updateServiceJob"],
       mutationFn: async ({ id, values, customerId }: { id: string; values: ServiceJobFormValues; customerId: string }) => {
-        await localDB.customers.update(customerId, {
+        const customerFields = {
           name: values.customerName,
           mobile_number: values.mobileNumber,
           alternative_number: values.alternativeNumber || null,
@@ -231,7 +252,17 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
           address: values.address || "Not Provided",
           gst_number: values.gstNumber || null,
           customer_notes: values.customerNotes || null,
-        });
+        };
+
+        if (customerId) {
+          await localDB.customers.update(customerId, customerFields);
+        } else {
+          // Job lost its customer link — recreate one and re-attach it instead
+          // of silently dropping the customer edits.
+          const newCustomer = { id: generateId(), ...customerFields };
+          await localDB.customers.insert(newCustomer);
+          await localDB.jobs.update(id, { customer_id: newCustomer.id });
+        }
 
         await localDB.jobs.update(id, {
           bill_number: values.billNumber,
@@ -253,6 +284,7 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
         const payments = await localDB.payments.getAll();
         const existingPayment = payments.find((p: any) => p.job_id === id);
         if (existingPayment) {
+          const billing = computeBilling(values);
           await localDB.payments.update(existingPayment.id, {
             estimated_amount: values.estimatedAmount,
             advance_paid: values.advancePaid,
@@ -260,6 +292,10 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
             discount: values.discount,
             tax_percentage: values.taxPercentage,
             payment_method: values.paymentMethod,
+            split_cash: values.paymentMethod === "Split" ? values.splitCashAmount : 0,
+            split_gpay: values.paymentMethod === "Split" ? values.splitGPayAmount : 0,
+            balance_due: billing.balanceDue,
+            payment_status: billing.status,
           });
         }
 

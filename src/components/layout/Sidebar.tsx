@@ -1,21 +1,18 @@
 import React from "react";
 import { NavLink, useLocation } from "react-router-dom";
 import { useAuth } from "@/context/AuthContext";
+import { ThemeToggle } from "@/components/layout/ThemeToggle";
 import { Button } from "@/components/ui/button";
 import {
   LayoutDashboard,
   Wrench,
-  Truck,
   Package,
   FileText,
-  BarChart3,
   Wallet,
-  Users,
   LogOut,
   X,
   Laptop,
   Radio,
-  Plus,
   CalendarCheck
 } from "lucide-react";
 
@@ -35,19 +32,13 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
         {
           name: "Dashboard",
           path: "/",
-          icon: LayoutDashboard,
-          badge: "Cockpit"
+          icon: LayoutDashboard
         },
         {
-          name: "New Job / Billing",
+          name: "Jobs",
           path: "/jobs",
           icon: Wrench,
-          isAction: true
-        },
-        {
-          name: "Delivery & Handover",
-          path: "/delivery",
-          icon: Truck
+          badge: "Job List"
         }
       ]
     },
@@ -75,21 +66,10 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
           icon: Wallet
         },
         {
-          name: "Staff Salary & Payroll",
-          path: "/salary",
-          icon: Users,
-          badge: "Monthly Report"
-        },
-        {
           name: "Staff Attendance",
           path: "/attendance",
           icon: CalendarCheck,
           badge: "Daily Log"
-        },
-        {
-          name: "Reports & Analytics",
-          path: "/reports",
-          icon: BarChart3
         }
       ]
     }
@@ -169,7 +149,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                       ? location.pathname === "/"
                       : location.pathname === item.path ||
                         location.pathname.startsWith(`${item.path}/`) ||
-                        (item.path === "/jobs" && location.pathname.startsWith("/edit-job/"));
+                        (item.path === "/jobs" &&
+                        (location.pathname.startsWith("/billing") ||
+                          location.pathname.startsWith("/edit-job/")));
 
                   return (
                     <NavLink
@@ -201,11 +183,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                           {item.badge}
                         </span>
                       )}
-                      {item.isAction && !isActive && (
-                        <span className="text-muted-foreground/40 group-hover:text-muted-foreground">
-                          <Plus className="w-3.5 h-3.5" />
-                        </span>
-                      )}
                     </NavLink>
                   );
                 })}
@@ -231,6 +208,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ isOpen, onClose }) => {
                 <span className="text-[10px] text-muted-foreground truncate">Singanallur</span>
               </div>
             </div>
+            <ThemeToggle />
           </div>
 
           <Button

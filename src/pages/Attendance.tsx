@@ -4,13 +4,11 @@ import { localDB, generateId } from "@/lib/localDB";
 import { useStaffRoster } from "@/lib/staffRoster";
 import { useToast } from "@/hooks/use-toast";
 import { exportToCSV } from "@/lib/utils";
-import { Link } from "react-router-dom";
 
-import { Card, CardContent, CardTitle } from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
-import { Badge } from "@/components/ui/badge";
 import {
   CalendarCheck,
   Calendar,
@@ -18,13 +16,10 @@ import {
   Clock,
   UserX,
   Palmtree,
-  Users,
-  Search,
   FileSpreadsheet,
   ChevronLeft,
   ChevronRight,
   Sparkles,
-  ArrowRight,
   UserCog,
   Pencil,
   Trash2,
@@ -66,7 +61,6 @@ export default function Attendance() {
   const [selectedDate, setSelectedDate] = useState<string>(todayStr);
   const [selectedMonth, setSelectedMonth] = useState<string>(currentMonthStr);
   const [activeTab, setActiveTab] = useState<"daily" | "monthly">("daily");
-  const [searchTerm, setSearchTerm] = useState<string>("");
 
   // Modals state
   const [isManageRosterModalOpen, setIsManageRosterModalOpen] = useState(false);
@@ -473,40 +467,23 @@ export default function Attendance() {
 
   // Filter staff by search term
   const filteredStaffNames = useMemo(() => {
-    if (!searchTerm.trim()) return staffList;
-    const q = searchTerm.toLowerCase().trim();
-    return staffList.filter((name) => name.toLowerCase().includes(q));
-  }, [staffList, searchTerm]);
+    return staffList;
+  }, [staffList]);
 
   return (
-    <div className="space-y-6 max-w-[1300px] mx-auto pb-16">
+    <div className="space-y-3 max-w-5xl mx-auto">
       {/* Header Bar */}
-      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
+      <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 border-b border-border/80 pb-3">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
-              Staff Attendance & Daily Log
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
+              Staff Attendance
             </h1>
           </div>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Log technician daily check-ins, leaves, half-days, and monitor monthly payable days for payroll.
-          </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          {/* Quick link to Salary */}
-          <Link to="/salary">
-            <Button
-              variant="outline"
-              size="sm"
-              className="h-8 text-xs font-bold rounded-xl flex items-center gap-1.5 border-primary/40 text-primary hover:bg-primary/10"
-            >
-              <Users className="w-3.5 h-3.5" />
-              Staff Salary & Payroll →
-            </Button>
-          </Link>
-
           {/* Manage Staff Roster Modal Trigger */}
           <Button
             size="sm"
@@ -520,7 +497,7 @@ export default function Attendance() {
       </div>
 
       {/* Date & Filter Navigation Bar */}
-      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3 p-3 rounded-2xl bg-muted/20 border border-border/60">
+      <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-3">
         {/* Left: View Tabs */}
         <div className="flex items-center gap-1.5">
           <Button
@@ -530,7 +507,7 @@ export default function Attendance() {
             className="h-8 text-xs font-bold rounded-xl gap-1.5"
           >
             <CalendarCheck className="w-3.5 h-3.5" />
-            Daily Mark Sheet
+            Daily
           </Button>
 
           <Button
@@ -540,7 +517,7 @@ export default function Attendance() {
             className="h-8 text-xs font-bold rounded-xl gap-1.5"
           >
             <Calendar className="w-3.5 h-3.5" />
-            Monthly Summary Sheet
+            Monthly
           </Button>
         </div>
 
@@ -622,146 +599,32 @@ export default function Attendance() {
         )}
       </div>
 
-      {/* KPI Metric Strip */}
-      {activeTab === "daily" ? (
-        <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
-              Total Roster
-            </span>
-            <div className="text-xl font-black font-mono text-foreground flex items-baseline gap-1.5">
-              <span>{dailyStats.totalStaff}</span>
-              <span className="text-[11px] font-normal text-muted-foreground">technicians</span>
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1 border-emerald-500/30 bg-emerald-500/5">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400">
-                Present
-              </span>
-              <CheckCircle2 className="w-3.5 h-3.5 text-emerald-500" />
-            </div>
-            <div className="text-xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {dailyStats.present}
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1 border-amber-500/30 bg-amber-500/5">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                Half Day
-              </span>
-              <Clock className="w-3.5 h-3.5 text-amber-500" />
-            </div>
-            <div className="text-xl font-black font-mono text-amber-600 dark:text-amber-400">
-              {dailyStats.halfDay}
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1 border-rose-500/30 bg-rose-500/5">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400">
-                Absent
-              </span>
-              <UserX className="w-3.5 h-3.5 text-rose-500" />
-            </div>
-            <div className="text-xl font-black font-mono text-rose-600 dark:text-rose-400">
-              {dailyStats.absent}
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1 border-blue-500/30 bg-blue-500/5 col-span-2 sm:col-span-1">
-            <div className="flex items-center justify-between">
-              <span className="text-[10px] font-bold uppercase tracking-wider text-blue-600 dark:text-blue-400">
-                On Leave
-              </span>
-              <Palmtree className="w-3.5 h-3.5 text-blue-500" />
-            </div>
-            <div className="text-xl font-black font-mono text-blue-600 dark:text-blue-400">
-              {dailyStats.onLeave}
-            </div>
-          </Card>
-        </div>
-      ) : (
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
-              Month Period
-            </span>
-            <div className="text-xl font-black font-mono text-foreground">
-              {new Date(selectedMonth + "-01").toLocaleDateString("en-IN", { month: "short", year: "numeric" })}
-            </div>
-            <span className="text-[10px] text-muted-foreground">{monthlySummary.daysInMonth} calendar days</span>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-600 dark:text-emerald-400 block">
-              Full Days Present
-            </span>
-            <div className="text-xl font-black font-mono text-emerald-600 dark:text-emerald-400">
-              {monthlySummary.totalMonthPresent} <span className="text-xs font-normal text-muted-foreground">days</span>
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 block">
-              Half Days Logged
-            </span>
-            <div className="text-xl font-black font-mono text-amber-600 dark:text-amber-400">
-              {monthlySummary.totalMonthHalfDay} <span className="text-xs font-normal text-muted-foreground">days</span>
-            </div>
-          </Card>
-
-          <Card className="cockpit-card rounded-2xl p-3.5 space-y-1">
-            <span className="text-[10px] font-bold uppercase tracking-wider text-rose-600 dark:text-rose-400 block">
-              Absences & Leaves
-            </span>
-            <div className="text-xl font-black font-mono text-rose-600 dark:text-rose-400">
-              {monthlySummary.totalMonthAbsent + monthlySummary.totalMonthLeave}{" "}
-              <span className="text-xs font-normal text-muted-foreground">days</span>
-            </div>
-          </Card>
-        </div>
-      )}
-
       {/* Main Content View */}
       {activeTab === "daily" ? (
         /* =================================================================== */
         /* TAB 1: DAILY MARK SHEET */
         /* =================================================================== */
         <Card className="cockpit-card rounded-2xl overflow-hidden shadow-lg border-border/70 animate-fadeIn">
-          <div className="p-4 border-b border-border/60 bg-muted/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <span className="text-xs font-bold uppercase tracking-wider text-foreground">
-                Daily Attendance Roster — {selectedDate}
-              </span>
-              <Badge variant="outline" className="text-[10px] font-mono">
-                {dailyStats.recordedTotal} / {dailyStats.totalStaff} Logged
-              </Badge>
-            </div>
-
-            <div className="relative w-full sm:w-60">
-              <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-muted-foreground" />
-              <Input
-                placeholder="Search staff name..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 h-8 text-xs rounded-xl bg-background"
-              />
-            </div>
+          <div className="px-4 py-2.5 border-b border-border/60 bg-muted/20 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs font-semibold">
+            <span className="text-emerald-600">Present {dailyStats.present}</span>
+            <span className="text-amber-600">Half Day {dailyStats.halfDay}</span>
+            <span className="text-rose-600">Absent {dailyStats.absent}</span>
+            <span className="text-blue-600">Leave {dailyStats.onLeave}</span>
+            <span className="ml-auto text-muted-foreground">
+              {dailyStats.recordedTotal} / {dailyStats.totalStaff} marked
+            </span>
           </div>
 
-          <CardContent className="p-4 space-y-3">
+          <CardContent className="p-2">
             {filteredStaffNames.length === 0 ? (
               <div className="text-center py-12 space-y-3">
-                <p className="text-xs text-muted-foreground">No staff members match the filter.</p>
+                <p className="text-xs text-muted-foreground">No staff members yet.</p>
                 <Button size="sm" onClick={() => setIsManageRosterModalOpen(true)} className="rounded-xl text-xs">
                   <UserPlus className="w-3.5 h-3.5 mr-1.5" /> Add Staff Member
                 </Button>
               </div>
             ) : (
-              <div className="grid grid-cols-1 gap-2.5">
+              <div className="divide-y divide-border/60">
                 {filteredStaffNames.map((name, idx) => {
                   const record = dailyRecordsMap.get(name.toLowerCase());
                   const currentStatus = record?.status;
@@ -769,55 +632,11 @@ export default function Attendance() {
                   return (
                     <div
                       key={name}
-                      className="p-3 rounded-xl border border-border/60 bg-muted/20 hover:bg-muted/30 transition-all flex flex-col lg:flex-row items-start lg:items-center justify-between gap-3"
+                      className="px-3 py-1.5 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2"
                     >
-                      {/* Staff Profile with Inline Quick Edit & Remove */}
-                      <div className="flex items-center gap-3 min-w-[220px]">
-                        <div className="w-8 h-8 rounded-xl bg-primary/10 text-primary font-black text-xs flex items-center justify-center font-mono border border-primary/20 shrink-0">
-                          {idx + 1}
-                        </div>
-                        <div className="space-y-0.5">
-                          <div className="flex items-center gap-2">
-                            <span className="text-sm font-bold text-foreground">{name}</span>
-                            {currentStatus && (
-                              <Badge
-                                variant="outline"
-                                className={`text-[9px] font-mono font-bold uppercase ${
-                                  currentStatus === "Present"
-                                    ? "bg-emerald-500/10 text-emerald-600 border-emerald-500/30"
-                                    : currentStatus === "Half Day"
-                                    ? "bg-amber-500/10 text-amber-600 border-amber-500/30"
-                                    : currentStatus === "Absent"
-                                    ? "bg-rose-500/10 text-rose-600 border-rose-500/30"
-                                    : "bg-blue-500/10 text-blue-600 border-blue-500/30"
-                                }`}
-                              >
-                                {currentStatus}
-                              </Badge>
-                            )}
-                          </div>
-                          <div className="flex items-center gap-2 text-[10px] text-muted-foreground">
-                            <span>Technician</span>
-                            <span>•</span>
-                            <button
-                              type="button"
-                              onClick={() => handleOpenRename(name)}
-                              className="text-primary hover:underline flex items-center gap-0.5 cursor-pointer font-medium"
-                              title={`Rename ${name}`}
-                            >
-                              <Pencil className="w-2.5 h-2.5" /> Rename
-                            </button>
-                            <span>•</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveStaff(name)}
-                              className="text-rose-500 hover:underline flex items-center gap-0.5 cursor-pointer font-medium"
-                              title={`Remove ${name} from roster`}
-                            >
-                              <Trash2 className="w-2.5 h-2.5" /> Remove
-                            </button>
-                          </div>
-                        </div>
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span className="w-5 text-xs font-mono text-muted-foreground">{idx + 1}</span>
+                        <span className="text-sm font-bold text-foreground truncate">{name}</span>
                       </div>
 
                       {/* 4 Status Toggle Buttons */}
@@ -907,56 +726,6 @@ export default function Attendance() {
                         </button>
                       </div>
 
-                      {/* Time & Remarks Quick Inputs */}
-                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-2 w-full lg:w-auto">
-                        <Input
-                          type="text"
-                          placeholder="In: 09:30 AM"
-                          value={record?.check_in_time || ""}
-                          onChange={(e) => {
-                            if (currentStatus) {
-                              saveRecordMutation.mutate({
-                                staffName: name,
-                                status: currentStatus,
-                                checkIn: e.target.value
-                              });
-                            }
-                          }}
-                          className="h-7 w-24 text-[11px] font-mono rounded-lg bg-background px-2"
-                        />
-
-                        <Input
-                          type="text"
-                          placeholder="Out: 08:30 PM"
-                          value={record?.check_out_time || ""}
-                          onChange={(e) => {
-                            if (currentStatus) {
-                              saveRecordMutation.mutate({
-                                staffName: name,
-                                status: currentStatus,
-                                checkOut: e.target.value
-                              });
-                            }
-                          }}
-                          className="h-7 w-24 text-[11px] font-mono rounded-lg bg-background px-2"
-                        />
-
-                        <Input
-                          type="text"
-                          placeholder="Remarks / Notes..."
-                          value={record?.notes || ""}
-                          onChange={(e) => {
-                            if (currentStatus) {
-                              saveRecordMutation.mutate({
-                                staffName: name,
-                                status: currentStatus,
-                                notes: e.target.value
-                              });
-                            }
-                          }}
-                          className="h-7 w-36 sm:w-44 text-[11px] rounded-lg bg-background px-2"
-                        />
-                      </div>
                     </div>
                   );
                 })}
@@ -969,28 +738,6 @@ export default function Attendance() {
         /* TAB 2: MONTHLY ATTENDANCE SUMMARY */
         /* =================================================================== */
         <Card className="cockpit-card rounded-2xl overflow-hidden shadow-lg border-border/70 animate-fadeIn">
-          <div className="p-4 border-b border-border/60 bg-muted/20 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-            <div>
-              <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground flex items-center gap-2">
-                <CalendarCheck className="w-4 h-4 text-emerald-500" />
-                Monthly Attendance & Payable Days Summary ({selectedMonth})
-              </CardTitle>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
-                Aggregated technician attendance and calculation of billable payroll days (Present + 0.5 × Half Day).
-              </p>
-            </div>
-
-            <div className="relative w-full sm:w-60">
-              <Search className="absolute left-2.5 top-2 w-3.5 h-3.5 text-muted-foreground" />
-              <Input
-                placeholder="Search staff..."
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-                className="pl-8 h-8 text-xs rounded-xl bg-background"
-              />
-            </div>
-          </div>
-
           <CardContent className="p-0 overflow-x-auto">
             <Table>
               <TableHeader>
@@ -1004,72 +751,44 @@ export default function Attendance() {
                   <TableHead className="text-center">Total Logged</TableHead>
                   <TableHead className="text-center">Attendance %</TableHead>
                   <TableHead className="text-right">Payable Days</TableHead>
-                  <TableHead className="text-center w-28">Payroll Action</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {monthlySummary.list.filter((s) => !searchTerm.trim() || s.name.toLowerCase().includes(searchTerm.toLowerCase().trim())).length === 0 ? (
+                {monthlySummary.list.length === 0 ? (
                   <TableRow>
-                    <TableCell colSpan={10} className="text-center py-12 text-muted-foreground text-xs">
+                    <TableCell colSpan={9} className="text-center py-12 text-muted-foreground text-xs">
                       No attendance records found for {selectedMonth}.
                     </TableCell>
                   </TableRow>
                 ) : (
                   monthlySummary.list
-                    .filter((s) => !searchTerm.trim() || s.name.toLowerCase().includes(searchTerm.toLowerCase().trim()))
                     .map((st, idx) => (
                       <TableRow key={st.name} className="border-b border-border/40 hover:bg-muted/30 text-xs">
-                        <TableCell className="font-mono text-muted-foreground">{idx + 1}</TableCell>
+                        <TableCell className="py-2 font-mono text-muted-foreground">{idx + 1}</TableCell>
                         <TableCell>
                           <span className="font-bold text-foreground">{st.name}</span>
-                          <span className="text-[10px] text-muted-foreground block">Technician</span>
                         </TableCell>
-                        <TableCell className="text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">
+                        <TableCell className="py-2 text-center font-mono font-bold text-emerald-600 dark:text-emerald-400">
                           {st.present}
                         </TableCell>
-                        <TableCell className="text-center font-mono font-bold text-amber-600 dark:text-amber-400">
+                        <TableCell className="py-2 text-center font-mono font-bold text-amber-600 dark:text-amber-400">
                           {st.halfDay}
                         </TableCell>
-                        <TableCell className="text-center font-mono font-bold text-rose-600 dark:text-rose-400">
+                        <TableCell className="py-2 text-center font-mono font-bold text-rose-600 dark:text-rose-400">
                           {st.absent}
                         </TableCell>
-                        <TableCell className="text-center font-mono font-bold text-blue-600 dark:text-blue-400">
+                        <TableCell className="py-2 text-center font-mono font-bold text-blue-600 dark:text-blue-400">
                           {st.onLeave}
                         </TableCell>
-                        <TableCell className="text-center font-mono text-muted-foreground">
+                        <TableCell className="py-2 text-center font-mono text-muted-foreground">
                           {st.totalDaysLogged} / {monthlySummary.daysInMonth}
                         </TableCell>
-                        <TableCell className="text-center">
-                          <div className="space-y-1 w-20 mx-auto">
-                            <span className="text-[10px] font-bold text-muted-foreground">{st.attendanceRate}%</span>
-                            <div className="w-full bg-muted rounded-full h-1.5 overflow-hidden">
-                              <div
-                                className={`h-full rounded-full ${
-                                  st.attendanceRate >= 90
-                                    ? "bg-emerald-500"
-                                    : st.attendanceRate >= 75
-                                    ? "bg-amber-500"
-                                    : "bg-rose-500"
-                                }`}
-                                style={{ width: `${st.attendanceRate}%` }}
-                              />
-                            </div>
-                          </div>
+                        <TableCell className="py-2 text-center">
+                          <span className="font-bold text-muted-foreground">{st.attendanceRate}%</span>
                         </TableCell>
-                        <TableCell className="text-right font-mono font-black text-sm text-foreground">
+                        <TableCell className="py-2 text-right font-mono font-black text-sm text-foreground">
                           {st.payableDays}{" "}
                           <span className="text-[10px] font-normal text-muted-foreground">days</span>
-                        </TableCell>
-                        <TableCell className="text-center">
-                          <Link to="/salary">
-                            <Button
-                              size="sm"
-                              variant="outline"
-                              className="h-7 text-[11px] font-bold rounded-lg gap-1 border-primary/30 text-primary hover:bg-primary/10"
-                            >
-                              Pay Salary <ArrowRight className="w-3 h-3" />
-                            </Button>
-                          </Link>
                         </TableCell>
                       </TableRow>
                     ))

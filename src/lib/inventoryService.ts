@@ -96,10 +96,11 @@ export function scoreStockCandidate(
     return 0;
   }
 
+  // Supplier is a PREFERENCE, not a hard filter: when the requested supplier has
+  // no matching row we still deduct from the same part/model held under another
+  // vendor (scored lower via supplierBonus below) instead of fabricating a
+  // phantom -1 shortage row alongside real stock.
   const stockSupplier = normalizeText(stock.buyed_from);
-  if (params.supplierLower && stockSupplier !== params.supplierLower) {
-    return 0;
-  }
 
   const stockModel = normalizeText(stock.supported_model);
   let modelScore = 0;

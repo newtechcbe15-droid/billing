@@ -12,6 +12,39 @@ export function formatCurrency(amount: number) {
   }).format(amount)
 }
 
+/**
+ * Single source of truth for a job's billed total, amount paid, outstanding
+ * balance and payment status. Used by intake, delivery and the dashboard so the
+ * numbers never drift between screens.
+ */
+export function computeBilling(input: {
+  estimatedAmount?: number;
+  discount?: number;
+  taxPercentage?: number;
+  advancePaid?: number;
+  amountCollected?: number;
+}) {
+  const est = Number(input.estimatedAmount) || 0;
+  const disc = Number(input.discount) || 0;
+  const taxPct = Number(input.taxPercentage) || 0;
+  const advance = Number(input.advancePaid) || 0;
+  const collected = Number(input.amountCollected) || 0;
+
+  const subtotal = Math.max(0, est - disc);
+  const netTotal = subtotal + subtotal * (taxPct / 100);
+  const paidTotal = advance + collected;
+  const balanceDue = Math.max(0, netTotal - paidTotal);
+
+  let status: "Paid" | "Partially Paid" | "Unpaid" = "Unpaid";
+  if (netTotal > 0 && paidTotal >= netTotal) {
+    status = "Paid";
+  } else if (paidTotal > 0) {
+    status = "Partially Paid";
+  }
+
+  return { subtotal, netTotal, paidTotal, balanceDue, status };
+}
+
 export function exportToCSV(data: any[], filename: string) {
   if (data.length === 0) return;
   const keys = Object.keys(data[0]);

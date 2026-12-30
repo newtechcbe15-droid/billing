@@ -399,7 +399,7 @@ export const FinancialCockpit: React.FC<FinancialCockpitProps> = ({
       <CardHeader className="p-4 sm:p-5 border-b border-border/60 bg-muted/20 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" />
+            <span className="w-2 h-2 rounded-full bg-emerald-500" />
             <CardTitle className="text-base font-black uppercase tracking-tight text-foreground flex items-center gap-2">
               <BarChart3 className="w-4 h-4 text-primary" />
               Financial Performance Cockpit

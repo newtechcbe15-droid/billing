@@ -37,7 +37,8 @@ import {
 import { useStaffRoster } from "@/lib/staffRoster";
 
 const BRAND_OPTIONS = ["Samsung", "Apple", "Realme", "Vivo", "Oppo", "Xiaomi", "Motorola", "OnePlus", "Google", "Nokia", "Asus", "Sony", "Huawei", "Honor", "Nothing", "Poco", "IQOO", "Dell", "HP", "Lenovo", "Acer", "MSI", "Microsoft", "Razer", "Gigabyte", "LG", "Fujitsu", "Panasonic", "Toshiba", "Other"];
-const ACCESSORIES_OPTIONS = ["Charger", "Adapter", "Battery", "Mouse", "Keyboard", "Laptop Bag", "SIM", "Memory Card", "Stylus", "Hard Disk", "SSD", "RAM", "Other"];
+const ACCESSORIES_OPTIONS = ["Charger"];
+const EXTRA_BILLERS = ["Owner", "Harshini"];
 
 const MOBILE_PRESET_COMPLAINTS = [
   "Dead",
@@ -111,11 +112,11 @@ export default function ServiceJobForm() {
   const [selectedComplaintPreset, setSelectedComplaintPreset] = useState<string>("");
   const [waterlockExtras, setWaterlockExtras] = useState<string[]>([]);
 
-  const { register, handleSubmit, control, setValue, watch, reset, formState: { errors } } = useForm<ServiceJobFormValues>({
+  const { register, handleSubmit, control, setValue, watch, reset, setFocus, formState: { errors } } = useForm<ServiceJobFormValues>({
     resolver: zodResolver(serviceJobSchema),
     defaultValues: {
       accessoriesReceived: [],
-      status: "Received",
+      status: "Collected",
       deviceType: "Mobile",
       brand: "Samsung",
       technicianAssigned: "Suresh",
@@ -126,6 +127,8 @@ export default function ServiceJobForm() {
       discount: 0,
       taxPercentage: 0,
       paymentMethod: "Cash",
+      splitCashAmount: 0,
+      splitGPayAmount: 0,
       warrantyDuration: "No Warranty",
       customWarrantyDays: 0,
       jobDate: new Date().toISOString().split('T')[0]
@@ -169,7 +172,11 @@ export default function ServiceJobForm() {
         amountCollected: existingJob.payments?.amount_collected || 0,
         discount: existingJob.payments?.discount || 0,
         taxPercentage: existingJob.payments?.tax_percentage || 0,
-        paymentMethod: existingJob.payments?.payment_method as any || "Cash",
+        paymentMethod: existingJob.payments?.payment_method === "UPI"
+          ? "GPay"
+          : (existingJob.payments?.payment_method as any) || "Cash",
+        splitCashAmount: (existingJob.payments as any)?.split_cash || 0,
+        splitGPayAmount: (existingJob.payments as any)?.split_gpay || 0,
         deliveredBy: (existingJob as any).delivered_by || "",
         receivedBy: (existingJob as any).received_by || "",
         customerSignature: (existingJob as any).customer_signature || "",
@@ -211,18 +218,15 @@ export default function ServiceJobForm() {
   const consumesStock =
     currentDeviceType === "Mobile" && detectReplacedPart(currentComplaint) !== null;
 
-  // Sync Complaint State to Form Value
+  // Split payment: same rule as the delivery page, Collected = Cash part + GPay part
+  const isSplit = watch("paymentMethod") === "Split";
+  const splitCash = watch("splitCashAmount");
+  const splitGPay = watch("splitGPayAmount");
   useEffect(() => {
-    if (currentDeviceType === "Mobile" && selectedComplaintPreset === "Waterlock") {
-      let text = "Waterlock";
-      if (waterlockExtras.length > 0) {
-        text += ` (${waterlockExtras.join(", ")})`;
-      }
-      setValue("complaint", text, { shouldValidate: true });
-    } else if (selectedComplaintPreset && selectedComplaintPreset !== "Other") {
-      setValue("complaint", selectedComplaintPreset, { shouldValidate: true });
-    }
-  }, [selectedComplaintPreset, waterlockExtras, currentDeviceType, setValue]);
+    if (!isSplit) return;
+    const totalSplit = (Number(splitCash) || 0) + (Number(splitGPay) || 0);
+    setValue("amountCollected", totalSplit);
+  }, [isSplit, splitCash, splitGPay, setValue]);
 
   // Reactive financial calculations
   const estAmt = Number(watch("estimatedAmount") || 0);
@@ -256,6 +260,15 @@ export default function ServiceJobForm() {
     }
     const customers = await localDB.customers.getAll();
     const data = customers.find((c: any) => c.mobile_number === phone);
+    // Alternative number and address are not shown on this page. On a new ticket,
+    // never carry them over from a previously looked-up customer.
+    if (!isEditMode) {
+      setValue("alternativeNumber", "");
+      setValue("address", "");
+      setValue("email", "");
+      setValue("gstNumber", "");
+      setValue("customerNotes", "");
+    }
     if (data) {
       setCustomerId(data.id);
       setExistingCustomerFound(data.name);
@@ -278,10 +291,31 @@ export default function ServiceJobForm() {
     setValue("accessoriesReceived", nextValue);
   };
 
+  const waterlockText = (extras: string[]) =>
+    extras.length > 0 ? `Waterlock (${extras.join(", ")})` : "Waterlock";
+
   const handleWaterlockExtraToggle = (value: string) => {
-    setWaterlockExtras(prev => 
-      prev.includes(value) ? prev.filter((v: string) => v !== value) : [...prev, value]
-    );
+    const next = waterlockExtras.includes(value)
+      ? waterlockExtras.filter((v) => v !== value)
+      : [...waterlockExtras, value];
+    setWaterlockExtras(next);
+    setValue("complaint", waterlockText(next), { shouldValidate: true });
+  };
+
+  const handleComplaintPreset = (preset: string) => {
+    setSelectedComplaintPreset(preset);
+    if (preset === "Other") {
+      // Clear chip-generated text so the user can type; keep anything hand-written
+      const generated =
+        getDevicePresets(currentDeviceType).includes(currentComplaint) ||
+        currentComplaint === waterlockText(waterlockExtras);
+      if (generated) setValue("complaint", "");
+      setFocus("complaint");
+      return;
+    }
+    setValue("complaint", preset === "Waterlock" ? waterlockText(waterlockExtras) : preset, {
+      shouldValidate: true,
+    });
   };
 
   const handleSetSequence = async () => {
@@ -316,7 +350,7 @@ export default function ServiceJobForm() {
     deleteJobMutation.mutate(id, {
       onSuccess: () => {
         setIsDeleteDialogOpen(false);
-        navigate("/reports");
+        navigate("/jobs");
       }
     });
   };
@@ -372,8 +406,12 @@ export default function ServiceJobForm() {
   const onFormSubmit = async (data: ServiceJobFormValues) => {
     const currentBill = data.billNumber;
     const alreadyDeducted = Boolean((existingJob as any)?.inventory_deducted);
-    if (isEditMode && id && customerId) {
-      updateJobMutation.mutate({ id, values: data, customerId }, {
+    // In edit mode always UPDATE — never fall through to create — even if the
+    // customer join was missing (which previously duplicated the job). The
+    // update mutation re-links or creates a customer when needed.
+    if (isEditMode && id) {
+      const effectiveCustomerId = customerId || (existingJob as any)?.customer_id || "";
+      updateJobMutation.mutate({ id, values: data, customerId: effectiveCustomerId }, {
         onSuccess: () => {
           toast({ title: "Update Complete", description: "Service ticket and financial logs updated." });
           handleStockDeduction(data, id, alreadyDeducted);
@@ -395,7 +433,7 @@ export default function ServiceJobForm() {
 
   const handleCloseModalAndNavigate = () => {
     setIsBillModalOpen(false);
-    navigate("/reports");
+    navigate("/jobs");
   };
 
   const handlePrintModal = () => {
@@ -417,17 +455,17 @@ export default function ServiceJobForm() {
   }
 
   return (
-    <div className="space-y-6 max-w-6xl mx-auto pb-16">
+    <div className="space-y-2 max-w-6xl mx-auto lg:-my-3 lg:flex lg:flex-col lg:min-h-[calc(100vh-1.5rem)]">
       {/* Page Title & Status Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-border/80 pb-2">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
+            <span className="w-2 h-2 rounded-full bg-primary" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
               {isEditMode ? `Edit Service Job #${watch("billNumber") || ""}` : "New Service Job & Billing"}
             </h1>
           </div>
-          <p className="text-xs text-muted-foreground mt-0.5">
+          <p className="hidden">
             {isEditMode 
               ? "Modify existing ticket attributes, diagnosis, and financial settlement." 
               : "Register customer device, issue diagnosis, and generate service receipt."}
@@ -490,16 +528,16 @@ export default function ServiceJobForm() {
         </div>
       </div>
 
-      <form onSubmit={handleSubmit(onFormSubmit, onFormError)} className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      <form onSubmit={handleSubmit(onFormSubmit, onFormError)} className="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:flex-1">
         
         {/* LEFT COLUMN: Customer + Device + Lifecycle (2 Spans) */}
-        <div className="lg:col-span-2 space-y-6">
+        <div className="lg:col-span-2 space-y-4 lg:flex lg:flex-col">
 
           {/* CARD 1: CUSTOMER PROFILE */}
           <Card className="cockpit-card rounded-2xl overflow-hidden">
-            <CardHeader className="p-4 border-b border-border/60 bg-muted/20 flex flex-row items-center justify-between">
+            <CardHeader className="px-4 py-2.5 space-y-0 border-b border-border/60 bg-muted/20 flex flex-row items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
+                <div className="w-6 h-6 rounded-lg bg-blue-500/10 text-blue-600 dark:text-blue-400 flex items-center justify-center">
                   <User className="w-4 h-4" />
                 </div>
                 <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
@@ -513,7 +551,7 @@ export default function ServiceJobForm() {
                 </span>
               )}
             </CardHeader>
-            <CardContent className="p-5 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <CardContent className="p-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
                 <label className="text-xs font-semibold block mb-1.5 text-foreground">
                   Mobile Number <span className="text-rose-500">*</span>
@@ -522,7 +560,7 @@ export default function ServiceJobForm() {
                   {...register("mobileNumber")} 
                   placeholder="Primary 10-digit mobile" 
                   maxLength={10}
-                  className="h-10 text-xs font-mono rounded-xl"
+                  className="h-9 text-xs font-mono rounded-xl"
                   onChange={(e) => { 
                     register("mobileNumber").onChange(e); 
                     runCustomerLookup(e.target.value); 
@@ -540,39 +578,20 @@ export default function ServiceJobForm() {
                 <Input 
                   {...register("customerName")} 
                   placeholder="Customer Full Name" 
-                  className="h-10 text-xs rounded-xl"
+                  className="h-9 text-xs rounded-xl"
                 />
                 {errors.customerName && (
                   <p className="text-[10px] text-rose-500 font-medium mt-1">{errors.customerName.message}</p>
                 )}
               </div>
-
-              <div>
-                <label className="text-xs font-semibold block mb-1.5 text-foreground">Alternative Number</label>
-                <Input 
-                  {...register("alternativeNumber")} 
-                  placeholder="Alternative contact (optional)" 
-                  maxLength={10}
-                  className="h-10 text-xs font-mono rounded-xl"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold block mb-1.5 text-foreground">Address</label>
-                <Input 
-                  {...register("address")} 
-                  placeholder="Locality / Address (optional)" 
-                  className="h-10 text-xs rounded-xl"
-                />
-              </div>
             </CardContent>
           </Card>
 
           {/* CARD 2: HARDWARE ASSET & DIAGNOSTICS */}
-          <Card className="cockpit-card rounded-2xl overflow-hidden">
-            <CardHeader className="p-4 border-b border-border/60 bg-muted/20 flex flex-row items-center justify-between">
+          <Card className="cockpit-card rounded-2xl overflow-hidden lg:flex-1 lg:flex lg:flex-col">
+            <CardHeader className="px-4 py-2.5 space-y-0 border-b border-border/60 bg-muted/20 flex flex-row items-center justify-between">
               <div className="flex items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
+                <div className="w-6 h-6 rounded-lg bg-indigo-500/10 text-indigo-600 dark:text-indigo-400 flex items-center justify-center">
                   <Smartphone className="w-4 h-4" />
                 </div>
                 <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
@@ -610,15 +629,15 @@ export default function ServiceJobForm() {
                 })}
               </div>
             </CardHeader>
-            <CardContent className="p-5 space-y-4">
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <CardContent className="p-4 space-y-5 lg:flex-1 lg:flex lg:flex-col">
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
                 <div>
                   <label className="text-xs font-semibold block mb-1.5 text-foreground">
                     Brand <span className="text-rose-500">*</span>
                   </label>
                   <select 
                     {...register("brand")} 
-                    className="w-full border border-input rounded-xl px-3 bg-background text-xs font-semibold h-10 outline-none focus:ring-2 focus:ring-primary/40"
+                    className="w-full border border-input rounded-xl px-3 bg-background text-xs font-semibold h-9 outline-none focus:ring-2 focus:ring-primary/40"
                   >
                     {BRAND_OPTIONS.map((b) => (
                       <option key={b} value={b}>{b}</option>
@@ -633,7 +652,7 @@ export default function ServiceJobForm() {
                   <Input 
                     {...register("model")} 
                     placeholder="e.g. iPhone 15, ThinkPad X1" 
-                    className="h-10 text-xs rounded-xl font-medium"
+                    className="h-9 text-xs rounded-xl font-medium"
                   />
                   {errors.model && (
                     <p className="text-[10px] text-rose-500 font-medium mt-1">{errors.model.message}</p>
@@ -648,17 +667,16 @@ export default function ServiceJobForm() {
                   <Input 
                     {...register("devicePasswordPin")} 
                     placeholder="Screen lock / PIN" 
-                    className="h-10 text-xs font-mono rounded-xl"
+                    className="h-9 text-xs font-mono rounded-xl"
                   />
                 </div>
-              </div>
 
               {/* Accessories Received Chips */}
               <div>
-                <label className="text-xs font-semibold block mb-2 text-foreground">
+                <label className="text-xs font-semibold block mb-1.5 text-foreground">
                   Accessories Received
                 </label>
-                <div className="flex flex-wrap gap-2 p-3 rounded-xl bg-muted/30 border border-border/60">
+                <div className="flex flex-wrap items-center gap-2 h-9">
                   {ACCESSORIES_OPTIONS.map((acc) => {
                     const isChecked = accessoriesReceived.includes(acc);
                     return (
@@ -666,7 +684,7 @@ export default function ServiceJobForm() {
                         type="button"
                         key={acc}
                         onClick={() => handleAccessoryToggle(acc)}
-                        className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all select-none ${
+                        className={`flex items-center gap-1.5 px-3 py-1 rounded-lg text-xs font-semibold transition-all select-none ${
                           isChecked
                             ? "bg-primary text-primary-foreground shadow-xs shadow-primary/20 scale-[1.02]"
                             : "bg-background border border-border/80 text-muted-foreground hover:text-foreground hover:bg-muted/50"
@@ -682,13 +700,15 @@ export default function ServiceJobForm() {
                 </div>
               </div>
 
+              </div>
+
               {/* Customer Complaint Section */}
-              <div>
-                <label className="text-xs font-semibold block mb-2 text-foreground">
+              <div className="lg:flex-1 lg:flex lg:flex-col">
+                <label className="text-xs font-semibold block mb-1.5 text-foreground">
                   Customer Complaint / Reported Problem <span className="text-rose-500">*</span>
                 </label>
 
-                <div className="space-y-3">
+                <div className="space-y-3 lg:flex-1 lg:flex lg:flex-col">
                   {/* Preset Shortcut Chips */}
                   <div className="flex flex-wrap gap-1.5">
                     {getDevicePresets(currentDeviceType).map((c) => {
@@ -697,13 +717,8 @@ export default function ServiceJobForm() {
                         <button
                           key={c}
                           type="button"
-                          onClick={() => {
-                            setSelectedComplaintPreset(c);
-                            if (c !== "Other" && c !== "Waterlock") {
-                              setValue("complaint", c, { shouldValidate: true });
-                            }
-                          }}
-                          className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all select-none ${
+                          onClick={() => handleComplaintPreset(c)}
+                          className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all select-none ${
                             isSelected
                               ? "bg-indigo-600 text-white shadow-sm shadow-indigo-500/25 scale-[1.02]"
                               : "bg-muted/50 text-muted-foreground hover:text-foreground hover:bg-muted border border-border/60"
@@ -740,17 +755,12 @@ export default function ServiceJobForm() {
                     </div>
                   )}
 
-                  {/* Custom complaint input if 'Other' is selected */}
-                  {selectedComplaintPreset === "Other" && (
-                    <textarea
-                      {...register("complaint")}
-                      placeholder="Detail the defect or service request..."
-                      className="w-full border border-input rounded-xl p-3 text-xs bg-background h-24 outline-none focus:ring-2 focus:ring-primary/40 animate-fadeIn"
-                    />
-                  )}
-                  {selectedComplaintPreset !== "Other" && (
-                    <input type="hidden" {...register("complaint")} />
-                  )}
+                  {/* Complaint text: always visible, chips fill it in */}
+                  <textarea
+                    {...register("complaint")}
+                    placeholder="Pick an option above or type the problem..."
+                    className="w-full border border-input rounded-xl px-3 py-2 text-xs bg-background min-h-16 lg:flex-1 resize-none outline-none focus:ring-2 focus:ring-primary/40"
+                  />
                 </div>
                 {errors.complaint && (
                   <p className="text-[10px] text-rose-500 font-medium mt-1">{errors.complaint.message}</p>
@@ -762,21 +772,21 @@ export default function ServiceJobForm() {
           {/* CARD 3: HANDOVER & SIGNATURE (When status is Delivered) */}
           {currentStatus === "Delivered" && (
             <Card className="cockpit-card rounded-2xl overflow-hidden animate-slideUp">
-              <CardHeader className="p-4 border-b border-border/60 bg-muted/20 flex flex-row items-center gap-2">
-                <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+              <CardHeader className="px-4 py-2.5 space-y-0 border-b border-border/60 bg-muted/20 flex flex-row items-center gap-2">
+                <div className="w-6 h-6 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                   <BadgeCheck className="w-4 h-4" />
                 </div>
                 <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
                   Delivery Handover & Recipient
                 </CardTitle>
               </CardHeader>
-              <CardContent className="p-5 space-y-4">
+              <CardContent className="p-3 space-y-2">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div>
                     <label className="text-xs font-semibold block mb-1.5 text-foreground">Delivered By</label>
                     <select 
                       {...register("deliveredBy")} 
-                      className="w-full border border-input rounded-xl px-3 bg-background text-xs font-semibold h-10 outline-none"
+                      className="w-full border border-input rounded-xl px-3 bg-background text-xs font-semibold h-9 outline-none"
                     >
                       {[...staffList, "Unassigned"].map((t) => (
                         <option key={t} value={t}>{t}</option>
@@ -790,7 +800,7 @@ export default function ServiceJobForm() {
                     <Input 
                       {...register("receivedBy")} 
                       placeholder="Name of recipient" 
-                      className="h-10 text-xs rounded-xl"
+                      className="h-9 text-xs rounded-xl"
                     />
                     {errors.receivedBy && (
                       <p className="text-[10px] text-rose-500 font-medium mt-1">{errors.receivedBy.message}</p>
@@ -799,12 +809,12 @@ export default function ServiceJobForm() {
 
                   {consumesStock && (
                     <div className="sm:col-span-2 p-3.5 rounded-xl bg-blue-500/10 border border-blue-500/20">
-                      <label className="text-xs font-bold block mb-1 text-blue-600 dark:text-blue-400">
+                      <label className="text-xs font-bold block mb-1.5 text-blue-600 dark:text-blue-400">
                         Spare Part Supplier (Auto-Stock Deduction)
                       </label>
                       <select 
                         {...register("sparePartSupplier")} 
-                        className="w-full border border-blue-300 dark:border-blue-800 rounded-xl px-3 bg-background text-xs font-bold h-10 outline-none"
+                        className="w-full border border-blue-300 dark:border-blue-800 rounded-xl px-3 bg-background text-xs font-bold h-9 outline-none"
                       >
                         <option value="">-- Do Not Deduct Stock --</option>
                         <option value="Kaveri">Kaveri</option>
@@ -830,29 +840,29 @@ export default function ServiceJobForm() {
         </div>
 
         {/* RIGHT COLUMN: Sticky Financial Summary & Actions (1 Span) */}
-        <div className="space-y-6">
+        <div className="lg:flex lg:flex-col">
 
           {/* FINANCIAL ACCOUNTING CARD */}
-          <Card className="cockpit-card rounded-2xl overflow-hidden sticky top-20">
-            <CardHeader className="p-4 border-b border-border/60 bg-muted/20 flex flex-row items-center gap-2">
-              <div className="w-7 h-7 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
+          <Card className="cockpit-card rounded-2xl overflow-hidden lg:flex-1 lg:flex lg:flex-col">
+            <CardHeader className="px-4 py-2.5 space-y-0 border-b border-border/60 bg-muted/20 flex flex-row items-center gap-2">
+              <div className="w-6 h-6 rounded-lg bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 flex items-center justify-center">
                 <Wallet className="w-4 h-4" />
               </div>
               <CardTitle className="text-xs font-bold uppercase tracking-wider text-foreground">
                 Financial Settlement
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-5 space-y-4">
-              <div className="space-y-3">
+            <CardContent className="p-4 space-y-3 lg:flex-1 lg:flex lg:flex-col lg:justify-between">
+              <div className="space-y-4">
                 <div>
-                  <label className="text-xs font-semibold block mb-1 text-foreground">
+                  <label className="text-xs font-semibold block mb-1.5 text-foreground">
                     Estimated Cost (₹)
                   </label>
                   <Input 
                     type="number" 
                     step="any"
                     {...register("estimatedAmount")} 
-                    className="h-10 text-sm font-mono font-bold rounded-xl"
+                    className="h-9 text-sm font-mono font-bold rounded-xl"
                   />
                   {errors.estimatedAmount && (
                     <p className="text-[10px] text-rose-500 font-medium mt-1">{errors.estimatedAmount.message}</p>
@@ -861,7 +871,7 @@ export default function ServiceJobForm() {
 
                 <div className="grid grid-cols-2 gap-3">
                   <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
+                    <label className="text-xs font-semibold block mb-1.5 text-foreground">
                       Advance Paid (₹)
                     </label>
                     <Input 
@@ -873,43 +883,22 @@ export default function ServiceJobForm() {
                   </div>
 
                   <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">
+                    <label className="text-xs font-semibold block mb-1.5 text-foreground">
                       Collected (₹)
                     </label>
                     <Input 
                       type="number" 
                       step="any"
                       {...register("amountCollected")} 
+                      readOnly={isSplit}
                       className="h-9 text-xs font-mono font-medium rounded-xl"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">Discount (₹)</label>
-                    <Input 
-                      type="number" 
-                      step="any"
-                      {...register("discount")} 
-                      className="h-9 text-xs font-mono rounded-xl"
-                    />
-                  </div>
-
-                  <div>
-                    <label className="text-xs font-semibold block mb-1 text-foreground">Tax (%)</label>
-                    <Input 
-                      type="number" 
-                      step="any"
-                      {...register("taxPercentage")} 
-                      className="h-9 text-xs font-mono rounded-xl"
                     />
                   </div>
                 </div>
               </div>
 
               {/* Real-time Dynamic Financial Breakdown Pill */}
-              <div className="p-4 rounded-xl bg-muted/40 border border-border/80 space-y-2.5">
+              <div className="px-3 py-2 rounded-xl bg-muted/40 border border-border/80 space-y-1">
                 <div className="flex justify-between text-xs font-medium text-muted-foreground">
                   <span>Net Payable</span>
                   <span className="font-mono font-bold text-foreground">₹{calculatedBalance.netTotal.toFixed(2)}</span>
@@ -930,46 +919,62 @@ export default function ServiceJobForm() {
                       {calculatedBalance.status}
                     </span>
                   </div>
-                  <span className={`text-2xl font-black font-mono ${calculatedBalance.balance > 0 ? "text-rose-500" : "text-emerald-500"}`}>
+                  <span className={`text-xl font-black font-mono ${calculatedBalance.balance > 0 ? "text-rose-500" : "text-emerald-500"}`}>
                     ₹{calculatedBalance.balance.toFixed(2)}
                   </span>
                 </div>
               </div>
 
               {/* Billed By & Payment Method */}
-              <div className="grid grid-cols-2 gap-3 pt-1">
+              <div className="grid grid-cols-2 gap-3">
                 <div>
-                  <label className="text-xs font-semibold block mb-1 text-foreground">Billed By</label>
+                  <label className="text-xs font-semibold block mb-1.5 text-foreground">Billed By</label>
                   <select 
                     {...register("billedBy")} 
                     className="w-full border border-input rounded-xl px-2.5 bg-background text-xs font-semibold h-9 outline-none"
                   >
-                    {[...staffList, "Unassigned"].map((t) => (
+                    {Array.from(new Set([...staffList, ...EXTRA_BILLERS, "Unassigned"])).map((t) => (
                       <option key={t} value={t}>{t}</option>
                     ))}
                   </select>
                 </div>
 
                 <div>
-                  <label className="text-xs font-semibold block mb-1 text-foreground">Payment Method</label>
+                  <label className="text-xs font-semibold block mb-1.5 text-foreground">Payment Method</label>
                   <select 
                     {...register("paymentMethod")} 
                     className="w-full border border-input rounded-xl px-2.5 bg-background text-xs font-semibold h-9 outline-none"
                   >
                     <option value="Cash">Cash</option>
-                    <option value="UPI">UPI</option>
-                    <option value="Card">Card</option>
-                    <option value="Bank Transfer">Bank Transfer</option>
+                    <option value="GPay">GPay</option>
+                    <option value="Split">Split (Cash + GPay)</option>
+                    {/* Keep an older ticket's saved method instead of silently changing it */}
+                    {!["Cash", "GPay", "Split"].includes(watch("paymentMethod")) && (
+                      <option value={watch("paymentMethod")}>{watch("paymentMethod")}</option>
+                    )}
                   </select>
                 </div>
               </div>
 
+              {isSplit && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-xs font-semibold block mb-1.5 text-foreground">Cash Part (₹)</label>
+                    <Input type="number" step="any" {...register("splitCashAmount")} className="h-9 text-xs font-mono rounded-xl" />
+                  </div>
+                  <div>
+                    <label className="text-xs font-semibold block mb-1.5 text-foreground">GPay Part (₹)</label>
+                    <Input type="number" step="any" {...register("splitGPayAmount")} className="h-9 text-xs font-mono rounded-xl" />
+                  </div>
+                </div>
+              )}
+
               {/* Primary Action Buttons */}
-              <div className="pt-2 space-y-2">
+              <div className="flex flex-row-reverse gap-2">
                 <Button 
                   type="submit" 
                   disabled={createJobMutation.isPending || updateJobMutation.isPending} 
-                  className="w-full h-11 text-xs font-black uppercase tracking-wider bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl shadow-lg shadow-blue-500/25 active:scale-[0.98] transition-all"
+                  className="flex-1 h-9 text-xs font-black uppercase tracking-wider bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white rounded-xl shadow-lg shadow-blue-500/25 active:scale-[0.98] transition-all"
                 >
                   {createJobMutation.isPending || updateJobMutation.isPending ? (
                     <span className="flex items-center gap-2">
@@ -986,23 +991,10 @@ export default function ServiceJobForm() {
                   type="button" 
                   variant="outline" 
                   onClick={() => navigate(-1)} 
-                  className="w-full h-9 text-xs font-semibold rounded-xl"
+                  className="h-9 text-xs font-semibold rounded-xl"
                 >
                   Cancel
                 </Button>
-
-                {isEditMode && (
-                  <Button 
-                    type="button" 
-                    variant="ghost" 
-                    disabled={deleteJobMutation.isPending}
-                    onClick={() => setIsDeleteDialogOpen(true)} 
-                    className="w-full h-9 text-xs font-bold gap-1.5 rounded-xl text-destructive hover:bg-destructive/10 hover:text-destructive transition-colors"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                    <span>Delete Service Job</span>
-                  </Button>
-                )}
               </div>
             </CardContent>
           </Card>
@@ -1086,7 +1078,7 @@ export default function ServiceJobForm() {
 
           <DialogFooter className="sm:justify-between mt-4 print-hidden gap-2">
             <Button variant="outline" size="sm" onClick={handleCloseModalAndNavigate} className="text-xs">
-              Close & View Reports
+              Close & View Jobs
             </Button>
             <Button onClick={handlePrintModal} className="bg-primary hover:bg-primary/90 text-primary-foreground text-xs font-bold flex items-center gap-1.5">
               <Printer className="w-3.5 h-3.5" /> Print Receipt

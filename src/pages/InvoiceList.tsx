@@ -72,8 +72,8 @@ export default function InvoiceList() {
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 border-b border-border/80 pb-5">
         <div>
           <div className="flex items-center gap-2">
-            <span className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
-            <h1 className="text-xl font-black uppercase tracking-tight text-foreground">
+            <span className="w-2 h-2 rounded-full bg-primary" />
+            <h1 className="text-lg font-semibold tracking-tight text-foreground">
               B2B & Standalone Invoices
             </h1>
           </div>
@@ -119,10 +119,10 @@ export default function InvoiceList() {
             <span className="text-[10px] font-bold uppercase tracking-wider text-muted-foreground block">
               Storage Engine
             </span>
-            <span className="text-xs font-bold text-foreground">Local DB + Supabase</span>
+            <span className="text-xs font-bold text-foreground">This device only (local)</span>
           </div>
-          <Badge variant="outline" className="text-[10px] font-mono text-emerald-600 bg-emerald-500/10 border-emerald-500/20">
-            Active
+          <Badge variant="outline" className="text-[10px] font-mono text-amber-600 bg-amber-500/10 border-amber-500/20">
+            Not synced
           </Badge>
         </Card>
       </div>

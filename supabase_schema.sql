@@ -1,145 +1,13 @@
 -- ==============================================================================
--- NTCS BILLING & SERVICE CENTRE ERP - SUPABASE SCHEMA DEFINITION & MIGRATION
+-- NTCS BILLING & SERVICE CENTRE ERP - SUPABASE SCHEMA (FINAL)
 -- ==============================================================================
--- Option A (Upgrading Existing DB): Copy SECTION 0 below and run in Supabase SQL Editor.
--- Option B (Fresh New Database): Copy the entire file and run in Supabase SQL Editor.
+-- Run the whole file in the Supabase SQL Editor. Works on a new or existing database.
+--
+-- !!! BACK UP FIRST. Section 8 PERMANENTLY DELETES business data:
+--     customers, jobs, payments, warranties, expenses, salaries, attendance, invoices.
+--     KEPT: stock, stock_movements (stock management) and shop settings.
+--     It runs ONCE only; running this file again will not delete anything.
 -- ==============================================================================
-
--- ==============================================================================
--- SECTION 0: IDEMPOTENT UPGRADE / MIGRATION SCRIPT (SAFE TO RUN ON EXISTING DB)
--- ==============================================================================
--- 1. Add missing columns to 'jobs' table
-ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS display_changed BOOLEAN DEFAULT false;
-ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS storage_box TEXT;
-ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted BOOLEAN DEFAULT false;
-ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted_part TEXT;
-
--- 1b. Add missing columns to 'stock' table
-ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS min_stock_level INTEGER DEFAULT 2;
-ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12, 2) DEFAULT 0;
-ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS notes TEXT;
-
--- 2. Add missing columns to 'salaries' table
-ALTER TABLE IF EXISTS public.salaries ADD COLUMN IF NOT EXISTS notes TEXT;
-ALTER TABLE IF EXISTS public.salaries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW());
-
--- 3. Add missing columns to 'expenses' table
-ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW());
-ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS split_cash NUMERIC(12, 2) DEFAULT 0;
-ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS split_gpay NUMERIC(12, 2) DEFAULT 0;
-
--- 4. Ensure 'attendance' table exists
-CREATE TABLE IF NOT EXISTS public.attendance (
-  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
-  staff_name TEXT NOT NULL,
-  date TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'Present',
-  check_in_time TEXT,
-  check_out_time TEXT,
-  notes TEXT,
-  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL,
-  updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_attendance_date ON public.attendance (date DESC);
-CREATE INDEX IF NOT EXISTS idx_attendance_staff ON public.attendance (staff_name);
-
-ALTER TABLE public.attendance ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permissive access for attendance" ON public.attendance;
-CREATE POLICY "Permissive access for attendance" ON public.attendance FOR ALL USING (true) WITH CHECK (true);
-
--- 5. Trigger updates
-DROP TRIGGER IF EXISTS trg_attendance_updated_at ON public.attendance;
-CREATE TRIGGER trg_attendance_updated_at BEFORE UPDATE ON public.attendance
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_salaries_updated_at ON public.salaries;
-CREATE TRIGGER trg_salaries_updated_at BEFORE UPDATE ON public.salaries
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
-DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
-CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
-
--- 6. Ensure 'stock_movements' audit table and atomic adjustment RPC exist
-CREATE TABLE IF NOT EXISTS public.stock_movements (
-  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
-  stock_id TEXT REFERENCES public.stock(id) ON DELETE SET NULL,
-  job_id TEXT REFERENCES public.jobs(id) ON DELETE SET NULL,
-  bill_number TEXT,
-  part_name TEXT NOT NULL,
-  supported_model TEXT,
-  supplier TEXT,
-  delta INTEGER NOT NULL,
-  previous_quantity INTEGER NOT NULL,
-  new_quantity INTEGER NOT NULL,
-  reason TEXT NOT NULL,
-  performed_by TEXT,
-  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_stock_movements_stock_id ON public.stock_movements (stock_id);
-CREATE INDEX IF NOT EXISTS idx_stock_movements_job_id ON public.stock_movements (job_id);
-CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON public.stock_movements (created_at DESC);
-
-ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permissive access for stock_movements" ON public.stock_movements;
-CREATE POLICY "Permissive access for stock_movements" ON public.stock_movements FOR ALL USING (true) WITH CHECK (true);
-
-CREATE OR REPLACE FUNCTION public.adjust_stock_quantity(
-  p_stock_id TEXT,
-  p_delta INTEGER,
-  p_reason TEXT,
-  p_job_id TEXT DEFAULT NULL,
-  p_bill_number TEXT DEFAULT NULL,
-  p_performed_by TEXT DEFAULT NULL
-)
-RETURNS public.stock AS $$
-DECLARE
-  v_row public.stock;
-BEGIN
-  UPDATE public.stock
-  SET
-    quantity = quantity + p_delta,
-    updated_at = TIMEZONE('utc'::text, NOW())
-  WHERE id = p_stock_id
-  RETURNING * INTO v_row;
-
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'Stock item % not found', p_stock_id;
-  END IF;
-
-  INSERT INTO public.stock_movements (
-    id,
-    stock_id,
-    job_id,
-    bill_number,
-    part_name,
-    supported_model,
-    supplier,
-    delta,
-    previous_quantity,
-    new_quantity,
-    reason,
-    performed_by
-  ) VALUES (
-    uuid_generate_v4()::text,
-    v_row.id,
-    p_job_id,
-    p_bill_number,
-    v_row.item,
-    v_row.supported_model,
-    v_row.buyed_from,
-    p_delta,
-    v_row.quantity - p_delta,
-    v_row.quantity,
-    COALESCE(NULLIF(TRIM(p_reason), ''), 'Manual Adjustment'),
-    p_performed_by
-  );
-
-  RETURN v_row;
-END;
-$$ LANGUAGE plpgsql;
 
 -- ==============================================================================
 -- 1. EXTENSIONS
@@ -198,11 +66,12 @@ CREATE TABLE IF NOT EXISTS public.jobs (
   complaint TEXT NOT NULL,
   technician_assigned TEXT DEFAULT 'Suresh',
   estimated_delivery_date TEXT,
-  status TEXT DEFAULT 'Collected',          -- 'Collected', 'Working', 'Ready', 'Return', 'Delivered', 'Delivered Return'
+  status TEXT DEFAULT 'Collected',          -- 'Collected', 'Working', 'Waiting', 'Ready', 'Return', 'Delivered', 'Delivered Return'
   billed_by TEXT DEFAULT 'Suresh',
   return_reason TEXT,
   return_reason_other TEXT,
   "returnReason" TEXT,                      -- Fallback alias for camelCase queries
+  waiting_comment TEXT,                     -- Comment explaining why ticket is in Waiting status
   delivered_by TEXT,
   received_by TEXT,
   customer_signature TEXT,                  -- Base64 compressed image string
@@ -407,53 +276,34 @@ CREATE OR REPLACE VIEW public.service_jobs AS
 SELECT * FROM public.jobs;
 
 -- ==============================================================================
--- 4. ATTACH AUTOMATIC TIMESTAMP TRIGGERS
+-- 4. UPGRADE COLUMNS ON OLDER DATABASES
 -- ==============================================================================
-DROP TRIGGER IF EXISTS trg_customers_updated_at ON public.customers;
-CREATE TRIGGER trg_customers_updated_at BEFORE UPDATE ON public.customers
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- 1. Add missing columns to 'jobs' table
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS display_changed BOOLEAN DEFAULT false;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS storage_box TEXT;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted BOOLEAN DEFAULT false;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS inventory_deducted_part TEXT;
+ALTER TABLE IF EXISTS public.jobs ADD COLUMN IF NOT EXISTS waiting_comment TEXT;
 
-DROP TRIGGER IF EXISTS trg_jobs_updated_at ON public.jobs;
-CREATE TRIGGER trg_jobs_updated_at BEFORE UPDATE ON public.jobs
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- 1b. Add missing columns to 'stock' table
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS min_stock_level INTEGER DEFAULT 2;
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS cost_price NUMERIC(12, 2) DEFAULT 0;
+ALTER TABLE IF EXISTS public.stock ADD COLUMN IF NOT EXISTS notes TEXT;
 
-DROP TRIGGER IF EXISTS trg_payments_updated_at ON public.payments;
-CREATE TRIGGER trg_payments_updated_at BEFORE UPDATE ON public.payments
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- 2. Add missing columns to 'salaries' table
+ALTER TABLE IF EXISTS public.salaries ADD COLUMN IF NOT EXISTS notes TEXT;
+ALTER TABLE IF EXISTS public.salaries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW());
 
-DROP TRIGGER IF EXISTS trg_warranties_updated_at ON public.warranties;
-CREATE TRIGGER trg_warranties_updated_at BEFORE UPDATE ON public.warranties
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+-- 3. Add missing columns to 'expenses' table
+ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW());
+ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS split_cash NUMERIC(12, 2) DEFAULT 0;
+ALTER TABLE IF EXISTS public.expenses ADD COLUMN IF NOT EXISTS split_gpay NUMERIC(12, 2) DEFAULT 0;
 
-DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
-CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses
-FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS data_reset_at TIMESTAMPTZ;
 
--- 6. Ensure 'stock_movements' audit table and atomic adjustment RPC exist
-CREATE TABLE IF NOT EXISTS public.stock_movements (
-  id TEXT PRIMARY KEY DEFAULT uuid_generate_v4()::text,
-  stock_id TEXT REFERENCES public.stock(id) ON DELETE SET NULL,
-  job_id TEXT REFERENCES public.jobs(id) ON DELETE SET NULL,
-  bill_number TEXT,
-  part_name TEXT NOT NULL,
-  supported_model TEXT,
-  supplier TEXT,
-  delta INTEGER NOT NULL,
-  previous_quantity INTEGER NOT NULL,
-  new_quantity INTEGER NOT NULL,
-  reason TEXT NOT NULL,
-  performed_by TEXT,
-  created_at TIMESTAMPTZ DEFAULT TIMEZONE('utc'::text, NOW()) NOT NULL
-);
-
-CREATE INDEX IF NOT EXISTS idx_stock_movements_stock_id ON public.stock_movements (stock_id);
-CREATE INDEX IF NOT EXISTS idx_stock_movements_job_id ON public.stock_movements (job_id);
-CREATE INDEX IF NOT EXISTS idx_stock_movements_created_at ON public.stock_movements (created_at DESC);
-
-ALTER TABLE public.stock_movements ENABLE ROW LEVEL SECURITY;
-DROP POLICY IF EXISTS "Permissive access for stock_movements" ON public.stock_movements;
-CREATE POLICY "Permissive access for stock_movements" ON public.stock_movements FOR ALL USING (true) WITH CHECK (true);
-
+-- ==============================================================================
+-- 5. STOCK ADJUSTMENT FUNCTION AND TIMESTAMP TRIGGERS
+-- ==============================================================================
 CREATE OR REPLACE FUNCTION public.adjust_stock_quantity(
   p_stock_id TEXT,
   p_delta INTEGER,
@@ -509,6 +359,26 @@ BEGIN
 END;
 $$ LANGUAGE plpgsql;
 
+DROP TRIGGER IF EXISTS trg_customers_updated_at ON public.customers;
+CREATE TRIGGER trg_customers_updated_at BEFORE UPDATE ON public.customers
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_jobs_updated_at ON public.jobs;
+CREATE TRIGGER trg_jobs_updated_at BEFORE UPDATE ON public.jobs
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_payments_updated_at ON public.payments;
+CREATE TRIGGER trg_payments_updated_at BEFORE UPDATE ON public.payments
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_warranties_updated_at ON public.warranties;
+CREATE TRIGGER trg_warranties_updated_at BEFORE UPDATE ON public.warranties
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
+DROP TRIGGER IF EXISTS trg_expenses_updated_at ON public.expenses;
+CREATE TRIGGER trg_expenses_updated_at BEFORE UPDATE ON public.expenses
+FOR EACH ROW EXECUTE FUNCTION set_updated_at();
+
 DROP TRIGGER IF EXISTS trg_salaries_updated_at ON public.salaries;
 CREATE TRIGGER trg_salaries_updated_at BEFORE UPDATE ON public.salaries
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
@@ -530,7 +400,7 @@ CREATE TRIGGER trg_invoices_updated_at BEFORE UPDATE ON public.invoices
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
 -- ==============================================================================
--- 5. ROW LEVEL SECURITY (RLS) POLICIES
+-- 6. ROW LEVEL SECURITY (RLS) POLICIES
 -- ==============================================================================
 -- Enable RLS across all tables
 ALTER TABLE public.customers ENABLE ROW LEVEL SECURITY;
@@ -581,48 +451,54 @@ DROP POLICY IF EXISTS "Permissive access for invoices" ON public.invoices;
 CREATE POLICY "Permissive access for invoices" ON public.invoices FOR ALL USING (true) WITH CHECK (true);
 
 -- ==============================================================================
--- 6. REALTIME REPLICATION (Allows instant live updates across devices)
+-- 7. REALTIME REPLICATION
 -- ==============================================================================
 DO $$
+DECLARE
+  t TEXT;
 BEGIN
   IF EXISTS (SELECT 1 FROM pg_publication WHERE pubname = 'supabase_realtime') THEN
-    ALTER PUBLICATION supabase_realtime ADD TABLE 
-      public.customers,
-      public.jobs,
-      public.payments,
-      public.warranties,
-      public.expenses,
-      public.salaries,
-      public.stock,
-      public.stock_movements,
-      public.attendance,
-      public.settings,
-      public.invoices;
+    FOREACH t IN ARRAY ARRAY['customers', 'jobs', 'payments', 'warranties', 'expenses', 'salaries', 'stock', 'attendance', 'settings', 'invoices', 'stock_movements'] LOOP
+      BEGIN
+        EXECUTE format('ALTER PUBLICATION supabase_realtime ADD TABLE public.%I', t);
+      EXCEPTION WHEN OTHERS THEN
+        NULL; -- already published
+      END;
+    END LOOP;
   END IF;
-EXCEPTION
-  WHEN OTHERS THEN
-    -- Ignore if tables are already in the publication or permission is restricted
-    NULL;
 END $$;
 
 -- ==============================================================================
--- 7. UTILITY: CLEAR / TRUNCATE ALL DATA (OPTIONAL FACTORY RESET)
+-- 8. ONE-TIME DATA RESET (keeps stock and stock movement history)
 -- ==============================================================================
--- Run the snippet below if you wish to wipe all tickets, customers, inventory & ledger:
---
--- TRUNCATE TABLE 
---   public.warranties, 
---   public.payments, 
---   public.jobs, 
---   public.customers, 
---   public.expenses, 
---   public.salaries, 
---   public.stock, 
---   public.attendance, 
---   public.invoices 
--- CASCADE;
---
--- UPDATE public.settings 
--- SET next_bill_number = 1, next_invoice_number = 1 
--- WHERE id = 'global';
+-- DELETE is used on purpose: TRUNCATE ... CASCADE would also empty stock_movements.
+-- Deleting jobs only clears the job link on a stock movement; the row stays.
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM public.settings WHERE id = 'global' AND data_reset_at IS NULL) THEN
+    DELETE FROM public.warranties;
+    DELETE FROM public.payments;
+    DELETE FROM public.jobs;
+    DELETE FROM public.customers;
+    DELETE FROM public.expenses;
+    DELETE FROM public.salaries;
+    DELETE FROM public.attendance;
+    DELETE FROM public.invoices;
 
+    UPDATE public.settings
+    SET next_bill_number = 1, next_invoice_number = 1, data_reset_at = TIMEZONE('utc'::text, NOW())
+    WHERE id = 'global';
+  END IF;
+END $$;
+
+-- Check the result: only stock and stock_movements should still have rows
+SELECT 'warranties' AS table_name, COUNT(*) AS row_count FROM public.warranties UNION ALL
+SELECT 'payments' AS table_name, COUNT(*) AS row_count FROM public.payments UNION ALL
+SELECT 'jobs' AS table_name, COUNT(*) AS row_count FROM public.jobs UNION ALL
+SELECT 'customers' AS table_name, COUNT(*) AS row_count FROM public.customers UNION ALL
+SELECT 'expenses' AS table_name, COUNT(*) AS row_count FROM public.expenses UNION ALL
+SELECT 'salaries' AS table_name, COUNT(*) AS row_count FROM public.salaries UNION ALL
+SELECT 'attendance' AS table_name, COUNT(*) AS row_count FROM public.attendance UNION ALL
+SELECT 'invoices' AS table_name, COUNT(*) AS row_count FROM public.invoices UNION ALL
+SELECT 'stock' AS table_name, COUNT(*) AS row_count FROM public.stock UNION ALL
+SELECT 'stock_movements' AS table_name, COUNT(*) AS row_count FROM public.stock_movements;

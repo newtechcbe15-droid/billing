@@ -10,7 +10,7 @@ const KNOWN_TABLE_COLUMNS: Record<string, Set<string>> = {
     'id', 'customer_id', 'bill_number', 'device_type', 'brand', 'model',
     'imei_serial_number', 'device_password_pin', 'accessories_received',
     'device_condition', 'complaint', 'technician_assigned', 'estimated_delivery_date',
-    'status', 'billed_by', 'return_reason', 'return_reason_other', 'returnReason',
+    'status', 'billed_by', 'return_reason', 'return_reason_other', 'returnReason', 'waiting_comment',
     'delivered_by', 'received_by', 'customer_signature', 'delivery_remarks',
     'spare_part_supplier', 'custom_warranty_days', 'display_changed', 'storage_box',
     'inventory_deducted', 'inventory_deducted_part',
@@ -55,6 +55,19 @@ const KNOWN_TABLE_COLUMNS: Record<string, Set<string>> = {
   ])
 };
 
+// Columns the live DB rejected this session. Kept SEPARATE from the canonical
+// KNOWN_TABLE_COLUMNS so a single "column not found" error never permanently
+// corrupts the source-of-truth column list (which `update`/`sanitize` rebuild
+// payloads from). We filter these out, but the canonical list stays intact.
+const KNOWN_MISSING_COLUMNS: Record<string, Set<string>> = {};
+
+const markColumnMissing = (tableName: string, column: string) => {
+  (KNOWN_MISSING_COLUMNS[tableName] ||= new Set()).add(column);
+};
+
+const isColumnMissing = (tableName: string, column: string) =>
+  KNOWN_MISSING_COLUMNS[tableName]?.has(column) ?? false;
+
 const extractMissingColumn = (errorMessage?: string): string | null => {
   if (!errorMessage) return null;
   const match = errorMessage.match(/Could not find the '([^']+)' column/i);
@@ -67,7 +80,7 @@ const sanitizeItemForTable = (item: any, tableName: string, now: string) => {
 
   if (allowed) {
     for (const key of Object.keys(item)) {
-      if (allowed.has(key)) {
+      if (allowed.has(key) && !isColumnMissing(tableName, key)) {
         payload[key] = item[key];
       }
     }
@@ -75,10 +88,10 @@ const sanitizeItemForTable = (item: any, tableName: string, now: string) => {
     Object.assign(payload, item);
   }
 
-  if (!allowed || allowed.has('created_at')) {
+  if ((!allowed || allowed.has('created_at')) && !isColumnMissing(tableName, 'created_at')) {
     payload.created_at = item.created_at || now;
   }
-  if (!allowed || allowed.has('updated_at')) {
+  if ((!allowed || allowed.has('updated_at')) && !isColumnMissing(tableName, 'updated_at')) {
     payload.updated_at = item.updated_at || now;
   }
   return payload;
@@ -111,12 +124,8 @@ const createSupabaseHelper = (tableName: string) => ({
       const missingCol = extractMissingColumn(error.message);
       if (!missingCol) break;
       console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying save.`);
-      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
-      sanitized = items.map((item: any) => {
-        const s = sanitizeItemForTable(item, tableName, now);
-        delete s[missingCol];
-        return s;
-      });
+      markColumnMissing(tableName, missingCol);
+      sanitized = items.map((item: any) => sanitizeItemForTable(item, tableName, now));
       const retryResult = await supabase.from(tableName).upsert(sanitized);
       error = retryResult.error;
     }
@@ -133,7 +142,7 @@ const createSupabaseHelper = (tableName: string) => ({
       const missingCol = extractMissingColumn(error.message);
       if (!missingCol) break;
       console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying insert.`);
-      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
+      markColumnMissing(tableName, missingCol);
       delete payload[missingCol];
       const retryResult = await supabase.from(tableName).insert(payload).select().single();
       data = retryResult.data;
@@ -151,14 +160,14 @@ const createSupabaseHelper = (tableName: string) => ({
     const payload: Record<string, any> = {};
     if (allowed) {
       for (const key of Object.keys(updates)) {
-        if (allowed.has(key)) {
+        if (allowed.has(key) && !isColumnMissing(tableName, key)) {
           payload[key] = updates[key];
         }
       }
     } else {
       Object.assign(payload, updates);
     }
-    if (!allowed || allowed.has('updated_at')) {
+    if ((!allowed || allowed.has('updated_at')) && !isColumnMissing(tableName, 'updated_at')) {
       payload.updated_at = now;
     }
     let { data, error } = await supabase.from(tableName).update(payload).eq('id', id).select().maybeSingle();
@@ -166,7 +175,7 @@ const createSupabaseHelper = (tableName: string) => ({
       const missingCol = extractMissingColumn(error.message);
       if (!missingCol) break;
       console.warn(`Column '${missingCol}' missing in table '${tableName}'. Stripping and retrying update.`);
-      KNOWN_TABLE_COLUMNS[tableName]?.delete(missingCol);
+      markColumnMissing(tableName, missingCol);
       delete payload[missingCol];
       const retryResult = await supabase.from(tableName).update(payload).eq('id', id).select().maybeSingle();
       data = retryResult.data;
@@ -217,8 +226,14 @@ const createAttendanceHelper = () => {
           return getLocal();
         }
         if (data && data.length > 0) {
-          setLocal(data);
-          return data;
+          // Merge by id: start from the server rows, then keep any local-only
+          // records that have not synced yet, so offline inserts/edits are not
+          // destroyed by a full overwrite.
+          const serverIds = new Set(data.map((r: any) => r.id));
+          const localOnly = getLocal().filter((r: any) => r.id && !serverIds.has(r.id));
+          const merged = [...data, ...localOnly];
+          setLocal(merged);
+          return merged;
         }
         return getLocal();
       } catch (e) {

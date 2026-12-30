@@ -234,11 +234,35 @@ export const localInvoiceDB = {
   },
 
   /**
-   * Increment and save the next invoice sequence number
+   * Persist the next invoice sequence number after an invoice was saved.
+   *
+   * Pass the number that was actually USED on the invoice just saved. The next
+   * sequence becomes used + 1. Previously this re-derived the "next" value AFTER
+   * the save (when the new invoice was already the max), storing next+1 and
+   * silently skipping a number. We never regress below the stored counter.
    */
-  incrementInvoiceNumber: async (): Promise<number> => {
-    const current = await localInvoiceDB.getNextInvoiceNumber();
-    const next = current + 1;
+  incrementInvoiceNumber: async (usedNumber?: number | string): Promise<number> => {
+    const parsedUsed =
+      usedNumber !== undefined ? parseInt(String(usedNumber).replace(/\D/g, ''), 10) : NaN;
+
+    // Read ONLY the stored counter (no max-derivation, which would be inflated
+    // by the invoice we just saved).
+    let storedCounter = 0;
+    try {
+      const db = await openDB();
+      const stored = await new Promise<{ key: string; value: number } | null>((resolve) => {
+        const tx = db.transaction(SETTINGS_STORE, 'readonly');
+        const request = tx.objectStore(SETTINGS_STORE).get('next_invoice_number');
+        request.onsuccess = () => resolve(request.result || null);
+        request.onerror = () => resolve(null);
+      });
+      storedCounter = stored && typeof stored.value === 'number' ? stored.value : 0;
+    } catch {
+      storedCounter = getLocalStorageSettings().next_invoice_number || 0;
+    }
+
+    const candidate = Number.isFinite(parsedUsed) ? parsedUsed + 1 : storedCounter + 1;
+    const next = Math.max(candidate, storedCounter);
 
     try {
       const db = await openDB();

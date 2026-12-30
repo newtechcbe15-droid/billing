@@ -118,6 +118,8 @@ describe("Stock page", () => {
       expect(screen.getByText("No inventory matches found.")).toBeTruthy();
     });
 
+    fireEvent.click(screen.getByRole("button", { name: /add inventory item/i }));
+
     const modelInput = screen.getByPlaceholderText("e.g. iPhone 13, Galaxy S21");
     fireEvent.change(modelInput, { target: { value: "Pixel 8" } });
 
@@ -131,7 +133,7 @@ describe("Stock page", () => {
     expect(mockStockInsert).toHaveBeenCalledWith(
       expect.objectContaining({
         item: "Display",
-        buyed_from: "Kaveri",
+        buyed_from: "Local",
         supported_model: "Pixel 8",
         quantity: 1,
       })
@@ -159,6 +161,7 @@ describe("Stock page", () => {
       expect(screen.getByText("iPhone 13")).toBeTruthy();
     });
 
+    fireEvent.click(screen.getByRole("button", { name: /add inventory item/i }));
     fireEvent.change(screen.getByPlaceholderText("e.g. iPhone 13, Galaxy S21"), {
       target: { value: "iPhone 13" },
     });
@@ -279,6 +282,10 @@ describe("Stock page", () => {
     expect(mockAdjustStock).not.toHaveBeenCalled();
 
     // Also verify adding a new item with Low Alert At = 0 preserves 0 instead of 2
+    await waitFor(() => {
+      expect(screen.queryByText("Update Stock Item")).toBeNull();
+    });
+    fireEvent.click(screen.getByRole("button", { name: /add inventory item/i }));
     const lowAlertInputs = screen.getAllByPlaceholderText("2");
     fireEvent.change(lowAlertInputs[0], { target: { value: "0" } });
     fireEvent.change(screen.getByPlaceholderText("e.g. iPhone 13, Galaxy S21"), {
