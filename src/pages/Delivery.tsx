@@ -1,6 +1,7 @@
 import React, { useState } from "react";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { localDB, generateId } from "@/lib/localDB";
+import { deliverySettlement, isReturned } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { useSearchParams } from "react-router-dom";
@@ -109,23 +110,9 @@ export default function Delivery() {
   // Re-hydrate form when job loads, pre-filling remaining balance & display flag
   React.useEffect(() => {
     if (job) {
-      const estAmt = Number(job.payments?.estimated_amount) || 0;
-      const advPaid = Number(job.payments?.advance_paid) || 0;
-      const disc = Number(job.payments?.discount) || 0;
-      const taxPct = Number(job.payments?.tax_percentage) || 0;
-      const subtotal = estAmt - disc;
-      const tax = subtotal * (taxPct / 100);
-      const netTotal = subtotal + tax;
-      const remainingBalance = Math.max(0, netTotal - advPaid);
-
-      const existingCollected = Number(job.payments?.amount_collected) || 0;
-      const existingSplitCash = Number(job.payments?.split_cash) || 0;
-      const existingSplitGPay = Number(job.payments?.split_gpay) || 0;
-      const hasSplitAmounts = existingSplitCash > 0 || existingSplitGPay > 0;
-      
-      const initialCollected = existingCollected > 0 
-        ? existingCollected 
-        : (hasSplitAmounts ? (existingSplitCash + existingSplitGPay) : remainingBalance);
+      const returned = isReturned(job.status);
+      const { remaining } = deliverySettlement(job.payments);
+      const savedMethod = job.payments?.payment_method;
 
       const complaintLower = (job.complaint || "").toLowerCase();
       const isDisplayJob = complaintLower.includes("display") || 
@@ -141,12 +128,12 @@ export default function Delivery() {
         : isDisplayJob;
 
       reset({
-        amountCollected: initialCollected,
+        amountCollected: returned ? 0 : remaining,
         deliveredBy: job.delivered_by || "Suresh",
-        deliveryType: job.status === "Delivered Return" ? "Delivered Return" : "Delivered",
-        paymentMethod: (job.payments?.payment_method as any) || "Cash",
-        splitCashAmount: existingSplitCash,
-        splitGPayAmount: existingSplitGPay,
+        deliveryType: returned ? "Delivered Return" : "Delivered",
+        paymentMethod: savedMethod === "UPI" ? "GPay" : savedMethod === "Split" ? "Cash" : (savedMethod as any) || "Cash",
+        splitCashAmount: 0,
+        splitGPayAmount: 0,
         warrantyDuration: job.warranties?.warranty_duration || "No Warranty",
         displayChanged: initialDisplayChanged,
         sparePartSupplier: (job as any)?.spare_part_supplier || ""
@@ -189,7 +176,9 @@ export default function Delivery() {
   }, [searchParams, handleSearch]);
 
   const estAmt = job?.payments?.estimated_amount || 0;
-  const advPaid = job?.payments?.advance_paid || 0;
+  // Advance plus anything collected at intake; "Amount Collected Now" is only new money
+  const advPaid = deliverySettlement(job?.payments).alreadyPaid;
+  const returned = isReturned(watch("deliveryType"));
   const amtColl = watch("amountCollected") || 0;
   const disc = job?.payments?.discount || 0;
   const taxPct = job?.payments?.tax_percentage || 0;
@@ -201,10 +190,10 @@ export default function Delivery() {
     const receipts = Number(advPaid) + Number(amtColl);
     return {
       netTotal,
-      balance: Math.max(0, netTotal - receipts),
-      status: netTotal > 0 && receipts >= netTotal ? "Paid" : receipts > 0 ? "Partially Paid" : "Unpaid"
+      balance: returned ? 0 : Math.max(0, netTotal - receipts),
+      status: (returned ? receipts > 0 : netTotal > 0 && receipts >= netTotal) ? "Paid" : receipts > 0 ? "Partially Paid" : "Unpaid"
     };
-  }, [estAmt, advPaid, amtColl, disc, taxPct]);
+  }, [estAmt, advPaid, amtColl, disc, taxPct, returned]);
 
   const deliveryMutation = useMutation({
     mutationFn: async (values: DeliveryFormValues) => {
@@ -262,15 +251,19 @@ export default function Delivery() {
       // delivery always clears the account.
       const netTotal = calculatedBalance.netTotal;
       const receipts = Number(advPaid) + collectedAmt;
-      const balanceDue = Math.max(0, netTotal - receipts);
-      const paymentStatus = netTotal > 0 && receipts >= netTotal
+      const isReturn = isReturned(values.deliveryType);
+      const balanceDue = isReturn ? 0 : Math.max(0, netTotal - receipts);
+      const paymentStatus = (isReturn ? receipts > 0 : netTotal > 0 && receipts >= netTotal)
         ? "Paid"
         : receipts > 0 ? "Partially Paid" : "Unpaid";
 
       const pIndex = payments.findIndex((p: any) => p.job_id === job.id);
       const paymentPayload = {
+        // Money taken earlier moves to the advance so it keeps its own date
+        advance_paid: advPaid,
         amount_collected: collectedAmt,
-        payment_method: values.paymentMethod,
+        // With nothing new collected, keep the earlier method
+        payment_method: collectedAmt > 0 ? values.paymentMethod : job.payments?.payment_method || values.paymentMethod,
         payment_date: today,
         split_cash: isSplit ? Number(values.splitCashAmount || 0) : 0,
         split_gpay: isSplit ? Number(values.splitGPayAmount || 0) : 0,
@@ -293,7 +286,6 @@ export default function Delivery() {
           id: generateId(),
           job_id: job.id,
           estimated_amount: calculatedBalance.netTotal,
-          advance_paid: advPaid,
           discount: disc,
           tax_percentage: taxPct,
           created_at: new Date().toISOString(),
@@ -513,7 +505,13 @@ export default function Delivery() {
                     <div>
                       <label className="text-xs font-semibold block mb-1.5 text-foreground">Handover Status</label>
                       <select 
-                        {...register("deliveryType")} 
+                        {...register("deliveryType", {
+                          onChange: (e) => {
+                            setValue("amountCollected", isReturned(e.target.value) ? 0 : deliverySettlement(job.payments).remaining);
+                            setValue("splitCashAmount", 0);
+                            setValue("splitGPayAmount", 0);
+                          },
+                        })}
                         className="w-full border border-input rounded-xl px-3 bg-background text-xs font-bold h-10 outline-none"
                       >
                         <option value="Delivered">Delivered (Repaired / Solved)</option>
@@ -657,7 +655,7 @@ export default function Delivery() {
                       <span className="font-mono font-bold">₹{calculatedBalance.netTotal.toFixed(2)}</span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-muted-foreground">Advance Credited</span>
+                      <span className="text-muted-foreground">Already Paid</span>
                       <span className="font-mono font-semibold text-emerald-500">₹{Number(advPaid).toFixed(2)}</span>
                     </div>
                     <div className="h-px bg-border/80" />

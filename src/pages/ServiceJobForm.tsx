@@ -11,6 +11,7 @@ import { SignatureCanvas } from "@/components/service-job/SignatureCanvas";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { isReturned } from "@/lib/utils";
 import { useToast } from "@/hooks/use-toast";
 import { 
   User, 
@@ -240,7 +241,7 @@ export default function ServiceJobForm() {
     const taxAmt = subtotal * (taxPct / 100);
     const netTotal = subtotal + taxAmt;
     const paidTotal = advPaid + amtColl;
-    const balance = Math.max(0, netTotal - paidTotal);
+    const balance = isReturned(currentStatus) ? 0 : Math.max(0, netTotal - paidTotal);
 
     let status = "Unpaid";
     if (paidTotal >= netTotal && netTotal > 0) {
@@ -250,7 +251,7 @@ export default function ServiceJobForm() {
     }
 
     return { subtotal, netTotal, balance, status, paidTotal };
-  }, [estAmt, advPaid, amtColl, disc, taxPct]);
+  }, [estAmt, advPaid, amtColl, disc, taxPct, currentStatus]);
 
   // Customer Mobile Lookup
   const runCustomerLookup = async (phone: string) => {

@@ -2,7 +2,7 @@ import { useState, useMemo, useEffect } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { useNavigate, useSearchParams } from "react-router-dom";
 import { localDB } from "@/lib/localDB";
-import { exportToCSV, formatCurrency } from "@/lib/utils";
+import { amountDue, exportToCSV, formatCurrency } from "@/lib/utils";
 import { useServiceJobs } from "@/hooks/useServiceJobs";
 import { useToast } from "@/hooks/use-toast";
 import { Card } from "@/components/ui/card";
@@ -415,7 +415,7 @@ export default function Jobs() {
     processedRecords.forEach((rec) => {
       if (rec.payments) {
         totalGrossReceipts += (rec.payments.advance_paid || 0) + (rec.payments.amount_collected || 0);
-        totalOutstandingDue += rec.payments.balance_due || 0;
+        totalOutstandingDue += amountDue(rec);
       }
       if (rec.status === "Delivered") {
         completeDeliveredCount++;
@@ -438,7 +438,7 @@ export default function Jobs() {
       "Technician Assigned": r.technician_assigned,
       "Net Receipts collected (INR)":
         (r.payments?.advance_paid || 0) + (r.payments?.amount_collected || 0),
-      "Outstanding Remainder Due (INR)": r.payments?.balance_due || 0,
+      "Outstanding Remainder Due (INR)": amountDue(r),
       "Payment Status Mapping": r.payments?.payment_status || "Unpaid",
     }));
     exportToCSV(formatted, `${filenamePrefix}_${timeframe.toUpperCase()}`);
@@ -719,7 +719,7 @@ export default function Jobs() {
                 processedRecords.map((job) => {
                   const collected =
                     (job.payments?.advance_paid || 0) + (job.payments?.amount_collected || 0);
-                  const balance = job.payments?.balance_due || 0;
+                  const balance = amountDue(job);
                   const isSelected = selectedIds.has(job.id);
                   return (
                     <TableRow
@@ -876,7 +876,7 @@ export default function Jobs() {
                     Balance
                   </span>
                   <p className="font-bold text-rose-500">
-                    ₹{selectedJob.payments?.balance_due || 0}
+                    ₹{amountDue(selectedJob)}
                   </p>
                 </div>
               </div>
@@ -993,7 +993,7 @@ export default function Jobs() {
                     amount_collected: printJob.payments?.amount_collected || 0,
                     discount: printJob.payments?.discount || 0,
                     tax_percentage: printJob.payments?.tax_percentage || 0,
-                    balance_due: printJob.payments?.balance_due || 0,
+                    balance_due: amountDue(printJob),
                     payment_method: printJob.payments?.payment_method || "Cash",
                   },
                 }}

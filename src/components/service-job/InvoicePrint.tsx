@@ -1,4 +1,5 @@
 import React from "react";
+import { isReturned } from "@/lib/utils";
 import { QrCode, Smartphone, Laptop, Monitor, ShieldCheck, CheckSquare, Square } from "lucide-react";
 
 // Strict type contract boundaries mapping the normalized DB schema
@@ -74,9 +75,9 @@ export const InvoicePrint = React.forwardRef<HTMLDivElement, InvoicePrintProps>(
         taxAmount,
         netPayable,
         collectedTotal,
-        balanceDue: Math.max(0, netPayable - collectedTotal)
+        balanceDue: isReturned((jobDetails as { status?: string }).status) ? 0 : Math.max(0, netPayable - collectedTotal)
       };
-    }, [jobDetails.payments]);
+    }, [jobDetails]);
 
     const renderDeviceTypeBadge = (type: "Mobile" | "Laptop" | "PC") => {
       switch(type) {

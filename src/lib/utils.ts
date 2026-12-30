@@ -45,6 +45,38 @@ export function computeBilling(input: {
   return { subtotal, netTotal, paidTotal, balanceDue, status };
 }
 
+/** A returned device (not repaired) owes nothing. */
+export function isReturned(status?: string | null): boolean {
+  return status === "Return" || status === "Delivered Return";
+}
+
+export function amountDue(job: { status?: string | null; payments?: { balance_due?: number } | null }): number {
+  return isReturned(job.status) ? 0 : Number(job.payments?.balance_due) || 0;
+}
+
+/** What was taken before handover (advance + intake collection) and what is still to be paid. */
+export function deliverySettlement(payment?: {
+  estimated_amount?: number;
+  discount?: number;
+  tax_percentage?: number;
+  advance_paid?: number;
+  amount_collected?: number;
+  payment_method?: string;
+  split_cash?: number;
+  split_gpay?: number;
+} | null) {
+  const splitTotal = (Number(payment?.split_cash) || 0) + (Number(payment?.split_gpay) || 0);
+  const intake = Number(payment?.amount_collected) || (payment?.payment_method === "Split" ? splitTotal : 0);
+  const { paidTotal, balanceDue } = computeBilling({
+    estimatedAmount: payment?.estimated_amount,
+    discount: payment?.discount,
+    taxPercentage: payment?.tax_percentage,
+    advancePaid: payment?.advance_paid,
+    amountCollected: intake,
+  });
+  return { alreadyPaid: paidTotal, remaining: balanceDue };
+}
+
 export function exportToCSV(data: any[], filename: string) {
   if (data.length === 0) return;
   const keys = Object.keys(data[0]);
