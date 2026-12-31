@@ -192,8 +192,6 @@ export function useServiceJobs(filters: JobFilterParams = {}) {
           status: values.status,
           billed_by: values.billedBy,
           spare_part_supplier: values.sparePartSupplier || null,
-          inventory_deducted: false,
-          inventory_deducted_part: null,
         };
         await localDB.jobs.insert(newJob);
 

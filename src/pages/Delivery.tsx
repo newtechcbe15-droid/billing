@@ -23,7 +23,7 @@ import {
 } from "lucide-react";
 
 import { useStaffRoster } from "@/lib/staffRoster";
-import { deductInventoryForJob, detectReplacedPart, InventoryDeductionResult } from "@/lib/inventoryService";
+import { detectReplacedPart } from "@/lib/spareParts";
 import { WARRANTY_DURATIONS as WARRANTY_OPTIONS, computeWarrantyExpiry } from "@/lib/warranty";
 
 // Delivery offers every tier except "Custom" (no custom-days input on this page).
@@ -299,65 +299,20 @@ export default function Delivery() {
         }
       }
       
-      // 3. Automatic Inventory Deduction if Delivering Device (idempotent per job)
-      let stockResult: InventoryDeductionResult | null = null;
-      let stockError: string | null = null;
-      const alreadyDeducted = Boolean((job as any)?.inventory_deducted);
-      if (values.deliveryType === "Delivered" && job.status !== "Delivered" && !alreadyDeducted) {
-        try {
-          stockResult = await deductInventoryForJob({
-            id: job.id,
-            bill_number: job.bill_number,
-            brand: job.brand,
-            model: job.model,
-            complaint: job.complaint,
-            spare_part_supplier: values.sparePartSupplier || job.spare_part_supplier,
-            device_type: (job as any).device_type || job.deviceType,
-            displayChanged: values.displayChanged,
-            inventory_deducted: alreadyDeducted,
-            performed_by: values.deliveredBy,
-          });
-          if (stockResult?.deducted) {
-            await localDB.jobs.update(job.id, {
-              inventory_deducted: true,
-              inventory_deducted_part: stockResult.partName || null,
-            });
-          }
-        } catch (stockErr: any) {
-          console.error("Auto inventory deduction failed:", stockErr);
-          stockError = stockErr?.message || "Failed to update inventory";
-        }
-      }
-
-      return { jobId: job.id, stockResult, stockError };
+      return { jobId: job.id };
     },
-    onSuccess: (result: any) => {
+    onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["deliveryJob"] });
       queryClient.invalidateQueries({ queryKey: ["serviceJobs"] });
       queryClient.invalidateQueries({ queryKey: ["pendingDeliveryFeed"] });
       queryClient.invalidateQueries({ queryKey: ["allPayments"] });
       queryClient.invalidateQueries({ queryKey: ["allJobs"] });
       queryClient.invalidateQueries({ queryKey: ["allExpenses"] });
-      queryClient.invalidateQueries({ queryKey: ["stocks"] });
-      queryClient.invalidateQueries({ queryKey: ["stockMovements"] });
 
-      if (result?.stockError) {
-        toast({
-          variant: "destructive",
-          title: "Delivered, Inventory Sync Failed",
-          description: `Ticket saved as delivered, but stock could not be updated: ${result.stockError}`,
-        });
-      } else if (result?.stockResult?.deducted && result?.stockResult?.message) {
-        toast({ 
-          title: "Delivered & Inventory Updated", 
-          description: result.stockResult.message 
-        });
-      } else {
-        toast({ 
-          title: "Delivery Processed", 
-          description: "Job marked as delivered and collection recorded in ledger." 
-        });
-      }
+      toast({ 
+        title: "Delivery Processed", 
+        description: "Job marked as delivered and collection recorded in ledger." 
+      });
       setActiveJobId(null);
       setSearchBill("");
     },
@@ -532,7 +487,7 @@ export default function Delivery() {
                     </div>
                   </div>
 
-                  {/* Display Replacement Auto-Inventory Toggle */}
+                  {/* Display Replacement Toggle */}
                   <div className={`p-3.5 rounded-xl border transition-all ${
                     watch("displayChanged") 
                       ? "bg-primary/5 border-primary/40 shadow-xs" 
@@ -546,22 +501,9 @@ export default function Delivery() {
                           <Smartphone className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className="flex items-center gap-2">
-                            <span className="text-xs font-bold text-foreground">Display Changed</span>
-                            {watch("displayChanged") ? (
-                              <Badge variant="outline" className="text-[9px] font-mono px-1.5 py-0 bg-primary/10 text-primary border-primary/20">
-                                Will Deduct 1 Display
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="text-[9px] font-mono px-1.5 py-0 text-muted-foreground">
-                                No Stock Change
-                              </Badge>
-                            )}
-                          </div>
+                          <span className="text-xs font-bold text-foreground">Display Changed</span>
                           <p className="text-[10px] text-muted-foreground mt-0.5">
-                            {watch("displayChanged") 
-                              ? `1 Display for ${job.brand} ${job.model} will be automatically deducted from inventory upon handover.` 
-                              : "Turn ON if a new display was replaced for this device (e.g. for Dead / Diagnostic repairs)."}
+                            Turn ON if a new display was fitted to this device.
                           </p>
                         </div>
                       </div>
@@ -584,14 +526,14 @@ export default function Delivery() {
                           htmlFor="delivery-spare-part-supplier"
                           className="text-[11px] font-semibold text-muted-foreground"
                         >
-                          Spare Part Supplier (Stock Deduction)
+                          Spare Part Supplier
                         </label>
                         <select
                           id="delivery-spare-part-supplier"
                           {...register("sparePartSupplier")}
                           className="w-full sm:w-56 border border-input rounded-xl px-3 bg-background text-xs font-semibold h-9 outline-none"
                         >
-                          <option value="">Auto (Best Available Stock)</option>
+                          <option value="">Not specified</option>
                           {SUPPLIER_OPTIONS.map((sup) => (
                             <option key={sup} value={sup}>
                               {sup}
