@@ -4,6 +4,7 @@ import { localDB, generateId } from "@/lib/localDB";
 import { useToast } from "@/hooks/use-toast";
 import { useForm } from "react-hook-form";
 import { formatCurrency } from "@/lib/utils";
+import { computeWarrantyExpiry } from "@/lib/warranty";
 import { cashDigitalBreakdown, classifyMethod } from "@/lib/paymentMethod";
 
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -15,6 +16,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { 
   PlusCircle, 
   Trash2, 
+  Pencil, 
   Calendar, 
   Search, 
   ArrowUpRight, 
@@ -47,6 +49,8 @@ interface LedgerRow {
   payment_method?: string;
   split_cash?: number;
   split_gpay?: number;
+  /** Set only on collections of handed-over devices, whose delivery date can be corrected. */
+  delivery?: { paymentId: string; jobId: string; intakeDate: string };
 }
 
 /**
@@ -178,6 +182,51 @@ export default function RevenueExpenses() {
     }
   });
 
+  const [editingDelivery, setEditingDelivery] = useState<LedgerRow | null>(null);
+  const [newDeliveryDate, setNewDeliveryDate] = useState("");
+
+  const deliveryDateMutation = useMutation({
+    mutationFn: async ({ row, date }: { row: LedgerRow; date: string }) => {
+      const { paymentId, jobId, intakeDate } = row.delivery!;
+      if (!date) throw new Error("Choose a delivery date.");
+      if (date > todayStr) throw new Error("Delivery date cannot be in the future.");
+      if (date < intakeDate) throw new Error(`Delivery date cannot be before the ticket date (${intakeDate}).`);
+
+      // The ledger and dashboard both place the collection on payment_date
+      const updated = await localDB.payments.update(paymentId, { payment_date: date });
+      if (!updated) throw new Error("Payment record not found.");
+
+      // Warranty runs from the day of delivery, so it moves too
+      const warranties = await localDB.warranties.getAll();
+      const warranty = warranties.find((w: any) => w.job_id === jobId);
+      const customDays = jobs.find((j: any) => j.id === jobId)?.custom_warranty_days;
+      const expiry = warranty && computeWarrantyExpiry(warranty.warranty_duration, date, customDays);
+      if (expiry) {
+        await localDB.warranties.update(warranty.id, {
+          warranty_start_date: date,
+          warranty_expiry_date: expiry
+        });
+      }
+    },
+    onSuccess: (_, { row, date }) => {
+      setEditingDelivery(null);
+      toast({
+        title: "Delivery Date Updated",
+        description: `Bill ${row.bill_no}: ${formatCurrency(row.in_amt)} moved from ${row.date} to ${date}.`
+      });
+    },
+    onError: (err: Error) => {
+      toast({ variant: "destructive", title: "Could Not Update Delivery Date", description: err.message });
+    },
+    // Refresh even on error: the payment may have moved before a warranty failure
+    onSettled: () => {
+      [
+        "allPayments", "serviceJobs", "serviceJob", "deliveryJob",
+        "dashboardMetricsMaster", "dashboardMetrics", "reportsLedgerMaster"
+      ].forEach((key) => queryClient.invalidateQueries({ queryKey: [key] }));
+    }
+  });
+
   const onAddExpense = (data: ExpenseFormValues) => {
     addExpenseMutation.mutate(data);
   };
@@ -262,9 +311,7 @@ export default function RevenueExpenses() {
         const in_amt = deliveryAmt;
         const out_amt = cashDigitalBreakdown(in_amt, p.payment_method, p.split_cash, p.split_gpay).digital;
 
-        const summary = p.payment_method === "Split"
-          ? `Delivery Coll. - ${customer || "Client"} (Split: ₹${Number(p.split_cash) || 0} Cash + ₹${Number(p.split_gpay) || 0} GPay)`
-          : `Delivery Coll. - ${customer || "Client"} (${p.payment_method || "Cash"})`;
+        const summary = [job?.brand, job?.model].filter(Boolean).join(" ") || "Delivery";
 
         allRows.push({
           id: `${p.id}-del`,
@@ -277,7 +324,10 @@ export default function RevenueExpenses() {
           payment_method: p.payment_method || "Cash",
           split_cash: Number(p.split_cash) || 0,
           split_gpay: Number(p.split_gpay) || 0,
-          timestamp: new Date(dDate).getTime()
+          timestamp: new Date(dDate).getTime(),
+          delivery: job?.status === "Delivered" || job?.status === "Delivered Return"
+            ? { paymentId: p.id, jobId: job.id, intakeDate: (job.created_at || "").split("T")[0] }
+            : undefined
         });
       }
     });
@@ -880,6 +930,20 @@ export default function RevenueExpenses() {
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </Button>
+                          ) : row.delivery ? (
+                            <Button
+                              size="icon"
+                              variant="ghost"
+                              onClick={() => {
+                                setNewDeliveryDate(row.date.split("T")[0]);
+                                setEditingDelivery(row);
+                              }}
+                              className="h-7 w-7 text-muted-foreground hover:text-primary rounded-lg"
+                              title="Edit Delivery Date"
+                              aria-label={`Edit delivery date for bill ${row.bill_no}`}
+                            >
+                              <Pencil className="w-3.5 h-3.5" />
+                            </Button>
                           ) : (
                             "-"
                           )}
@@ -1003,6 +1067,53 @@ export default function RevenueExpenses() {
             <DialogTitle className="text-base font-bold">Log New Expense / Revenue</DialogTitle>
           </DialogHeader>
           {entryForm}
+        </DialogContent>
+      </Dialog>
+
+      {/* Edit delivery date pop-up */}
+      <Dialog open={!!editingDelivery} onOpenChange={(open) => !open && setEditingDelivery(null)}>
+        <DialogContent className="sm:max-w-sm rounded-2xl" aria-describedby={undefined}>
+          <DialogHeader>
+            <DialogTitle className="text-base font-bold">Edit Delivery Date</DialogTitle>
+          </DialogHeader>
+          {editingDelivery && (
+            <form
+              className="space-y-4"
+              onSubmit={(e) => {
+                e.preventDefault();
+                deliveryDateMutation.mutate({ row: editingDelivery, date: newDeliveryDate });
+              }}
+            >
+              <div className="p-3 rounded-xl bg-muted/40 border border-border/80 text-xs space-y-1">
+                <p className="font-mono font-bold">Bill {editingDelivery.bill_no}</p>
+                <p className="text-muted-foreground">{editingDelivery.summary}</p>
+                <p className="font-mono font-bold text-emerald-600">{formatCurrency(editingDelivery.in_amt)}</p>
+              </div>
+              <div>
+                <label htmlFor="delivery-date" className="text-xs font-semibold block mb-1">Delivery Date</label>
+                <Input
+                  id="delivery-date"
+                  type="date"
+                  required
+                  min={editingDelivery.delivery?.intakeDate}
+                  max={todayStr}
+                  value={newDeliveryDate}
+                  onChange={(e) => setNewDeliveryDate(e.target.value)}
+                  className="h-10 text-xs font-mono font-bold rounded-xl"
+                />
+                <p className="text-[10px] text-muted-foreground mt-1.5">
+                  This collection moves to the chosen date in the cash ledger, and balances are recalculated. Any warranty restarts from this date.
+                </p>
+              </div>
+              <Button
+                type="submit"
+                disabled={deliveryDateMutation.isPending || newDeliveryDate === editingDelivery.date}
+                className="w-full h-10 font-bold text-xs rounded-xl"
+              >
+                {deliveryDateMutation.isPending ? "Saving..." : "Save Date"}
+              </Button>
+            </form>
+          )}
         </DialogContent>
       </Dialog>
     </div>
