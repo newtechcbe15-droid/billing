@@ -7,15 +7,20 @@ const db = vi.hoisted(() => ({
   jobs: [] as any[],
   payments: [] as any[],
   warranties: [] as any[],
+  expenses: [] as any[],
+  salaries: [] as any[],
 }));
 const mockToast = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/localDB", () => {
-  const table = (name: "jobs" | "payments" | "warranties") => ({
+  const table = (name: keyof typeof db) => ({
     getAll: async () => db[name].map((r) => ({ ...r })),
     update: async (id: string, updates: any) => {
       const row = db[name].find((r) => r.id === id);
       return row ? Object.assign(row, updates) : null;
+    },
+    delete: async (id: string) => {
+      db[name] = db[name].filter((r) => r.id !== id);
     },
   });
   return {
@@ -24,8 +29,8 @@ vi.mock("@/lib/localDB", () => {
       jobs: table("jobs"),
       payments: table("payments"),
       warranties: table("warranties"),
-      expenses: { getAll: async () => [] },
-      salaries: { getAll: async () => [] },
+      expenses: table("expenses"),
+      salaries: table("salaries"),
     },
   };
 });
@@ -55,6 +60,11 @@ describe("ledger delivery date edit", () => {
     db.warranties = [
       { id: "w1", job_id: "j1", warranty_duration: "Custom", warranty_start_date: today, warranty_expiry_date: isoDay(10) },
     ];
+    db.expenses = [
+      { id: "e1", type: "Expense", description: "Salary advance tea", amount: 50, payment_method: "Cash", date: today },
+      { id: "e2", type: "Revenue", description: "Scrap", amount: 90, payment_method: "Split", split_cash: 40, split_gpay: 50, date: today },
+    ];
+    db.salaries = [{ id: "s1", staff_name: "Ravi", amount: 300, payment_method: "Cash", date: today }];
     db.jobs[0].custom_warranty_days = 10;
     render(
       <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
@@ -86,5 +96,47 @@ describe("ledger delivery date edit", () => {
 
     await waitFor(() => expect(mockToast).toHaveBeenCalledWith(expect.objectContaining({ variant: "destructive" })));
     expect(db.payments[0].payment_date).toBe(today);
+  });
+
+  it("edits an expense", async () => {
+    fireEvent.click(await screen.findByLabelText(/Edit entry: Salary advance tea/));
+    fireEvent.change(await screen.findByDisplayValue("50"), { target: { value: "75" } });
+    fireEvent.click(screen.getByText("Save Changes"));
+
+    await waitFor(() => expect(screen.queryByText("Save Changes")).toBeNull());
+    expect(db.expenses[0]).toMatchObject({ type: "Expense", description: "Salary advance tea", amount: 75, date: today });
+    expect(db.expenses).toHaveLength(2);
+  });
+
+  it("keeps a split revenue's breakdown when only its date changes", async () => {
+    fireEvent.click(await screen.findByLabelText(/Edit entry: Scrap/));
+    fireEvent.click(await screen.findByText("Yesterday"));
+    fireEvent.click(screen.getByText("Save Changes"));
+
+    await waitFor(() => expect(db.expenses[1].date).toBe(yesterday));
+    expect(db.expenses[1]).toMatchObject({ type: "Revenue", amount: 90, split_cash: 40, split_gpay: 50 });
+  });
+
+  it("edits only the amount and date of a salary", async () => {
+    fireEvent.click(await screen.findByLabelText(/Edit entry: Salary: Ravi/));
+    fireEvent.change(await screen.findByDisplayValue("300"), { target: { value: "350" } });
+    expect(screen.queryByText("Payment Method")).toBeNull();
+    fireEvent.click(screen.getByText("Save Changes"));
+
+    await waitFor(() => expect(db.salaries[0].amount).toBe(350));
+    expect(db.expenses).toHaveLength(2);
+  });
+
+  it("deletes from the edit pop-up, only after confirmation and from the right table", async () => {
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    fireEvent.click(await screen.findByLabelText(/Edit entry: Salary advance tea/));
+    fireEvent.click(await screen.findByText("Delete Entry"));
+    expect(db.expenses).toHaveLength(2);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(screen.getByText("Delete Entry"));
+    await waitFor(() => expect(db.expenses.map((e) => e.id)).toEqual(["e2"]));
+    expect(db.salaries).toHaveLength(1);
+    confirm.mockRestore();
   });
 });

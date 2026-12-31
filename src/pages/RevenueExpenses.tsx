@@ -49,6 +49,8 @@ interface LedgerRow {
   payment_method?: string;
   split_cash?: number;
   split_gpay?: number;
+  /** The logged entry or salary behind this row, for editing and deleting. */
+  source?: { table: "expenses" | "salaries"; record: any };
   /** Set only on collections of handed-over devices, whose delivery date can be corrected. */
   delivery?: { paymentId: string; jobId: string; intakeDate: string };
 }
@@ -96,6 +98,8 @@ export default function RevenueExpenses() {
   const [ledgerSearch, setLedgerSearch] = useState("");
   const [activeTab, setActiveTab] = useState<"ledger" | "expense_form">("ledger");
   const [isEntryOpen, setIsEntryOpen] = useState(false);
+  const [editingEntry, setEditingEntry] = useState<LedgerRow["source"] | null>(null);
+  const isEditingSalary = editingEntry?.table === "salaries";
   const [logViewFilter, setLogViewFilter] = useState<"for_date" | "all">("for_date");
 
   const { register, handleSubmit, reset, watch, setValue } = useForm<ExpenseFormValues>({
@@ -117,6 +121,74 @@ export default function RevenueExpenses() {
     setValue("date", targetDate);
     setIsEntryOpen(true);
   };
+
+  const openEditEntry = (source: NonNullable<LedgerRow["source"]>) => {
+    const { table, record } = source;
+    reset({
+      type: record.type === "Revenue" ? "Revenue" : "Expense",
+      description: table === "salaries" ? `Salary: ${record.staff_name}` : record.description,
+      amount: Number(record.amount) || 0,
+      paymentMethod: record.payment_method || "Cash",
+      splitCash: Number(record.split_cash) || 0,
+      splitGPay: Number(record.split_gpay) || 0,
+      date: record.date
+    });
+    setEditingEntry(source);
+    setIsEntryOpen(true);
+  };
+
+  const closeEntry = () => {
+    setIsEntryOpen(false);
+    if (editingEntry) {
+      setEditingEntry(null);
+      reset({
+        type: "Expense",
+        description: "",
+        amount: 0,
+        paymentMethod: "Cash",
+        splitCash: 0,
+        splitGPay: 0,
+        date: selectedDate !== "ALL" ? selectedDate : todayStr
+      });
+    }
+  };
+
+  const updateEntryMutation = useMutation({
+    mutationFn: async ({ source, values }: { source: NonNullable<LedgerRow["source"]>; values: ExpenseFormValues }) => {
+      const isSalary = source.table === "salaries";
+      const isSplit = !isSalary && values.paymentMethod === "Split";
+      const splitCash = Number(values.splitCash) || 0;
+      const splitGPay = Number(values.splitGPay) || 0;
+      const amount = isSplit ? splitCash + splitGPay : Number(values.amount);
+      if (!(amount > 0)) throw new Error("Amount must be greater than zero.");
+
+      const updated = isSalary
+        ? await localDB.salaries.update(source.record.id, { amount, date: values.date })
+        : await localDB.expenses.update(source.record.id, {
+            type: values.type,
+            description: values.description,
+            amount,
+            payment_method: values.paymentMethod,
+            split_cash: isSplit ? splitCash : 0,
+            split_gpay: isSplit ? splitGPay : 0,
+            date: values.date
+          });
+      if (!updated) throw new Error("This entry no longer exists.");
+      return { amount, date: values.date };
+    },
+    onSuccess: ({ amount, date }) => {
+      toast({ title: "Entry Updated", description: `${formatCurrency(amount)} saved for ${date}.` });
+      closeEntry();
+    },
+    onError: (err: Error) => {
+      toast({ variant: "destructive", title: "Could Not Update Entry", description: err.message });
+    },
+    onSettled: () => {
+      queryClient.invalidateQueries({ queryKey: ["allExpenses"] });
+      queryClient.invalidateQueries({ queryKey: ["allSalaries"] });
+      queryClient.invalidateQueries({ queryKey: ["dashboardMetricsMaster"] });
+    }
+  });
 
   const addExpenseMutation = useMutation({
     mutationFn: async (values: ExpenseFormValues) => {
@@ -168,7 +240,11 @@ export default function RevenueExpenses() {
     },
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["allExpenses"] });
-      toast({ title: "Expense Deleted" });
+      toast({ title: "Entry Deleted" });
+      if (editingEntry) closeEntry();
+    },
+    onError: (err: Error) => {
+      toast({ variant: "destructive", title: "Could Not Delete Entry", description: err.message });
     }
   });
 
@@ -179,6 +255,10 @@ export default function RevenueExpenses() {
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: ["allSalaries"] });
       toast({ title: "Salary Record Deleted" });
+      closeEntry();
+    },
+    onError: (err: Error) => {
+      toast({ variant: "destructive", title: "Could Not Delete Entry", description: err.message });
     }
   });
 
@@ -228,7 +308,17 @@ export default function RevenueExpenses() {
   });
 
   const onAddExpense = (data: ExpenseFormValues) => {
-    addExpenseMutation.mutate(data);
+    if (editingEntry) {
+      updateEntryMutation.mutate({ source: editingEntry, values: data });
+    } else {
+      addExpenseMutation.mutate(data);
+    }
+  };
+
+  const onDeleteEntry = () => {
+    if (!editingEntry || !window.confirm("Are you sure you want to delete this log entry?")) return;
+    const mutation = isEditingSalary ? deleteSalaryMutation : deleteExpenseMutation;
+    mutation.mutate(editingEntry.record.id);
   };
 
   // Build the unified ledger
@@ -266,7 +356,8 @@ export default function RevenueExpenses() {
         payment_method: e.payment_method || "Cash",
         split_cash: Number(e.split_cash) || 0,
         split_gpay: Number(e.split_gpay) || 0,
-        timestamp: new Date(e.created_at || e.date).getTime()
+        timestamp: new Date(e.created_at || e.date).getTime(),
+        source: { table: "expenses", record: e }
       });
     });
 
@@ -354,7 +445,8 @@ export default function RevenueExpenses() {
         out_amt: Number(s.amount) || 0,
         is_expense: true,
         payment_method: "Cash",
-        timestamp: new Date(s.created_at || s.date).getTime()
+        timestamp: new Date(s.created_at || s.date).getTime(),
+        source: { table: "salaries", record: s }
       });
     });
 
@@ -457,6 +549,8 @@ export default function RevenueExpenses() {
       .slice(0, 40);
   }, [expenses, formDate, logViewFilter]);
 
+  const isEntryBusy = updateEntryMutation.isPending || deleteExpenseMutation.isPending || deleteSalaryMutation.isPending;
+
   const entryForm = (
     <form onSubmit={handleSubmit(onAddExpense)} className="space-y-4">
       {/* Transaction Date Field */}
@@ -516,6 +610,9 @@ export default function RevenueExpenses() {
         )}
       </div>
 
+      {isEditingSalary ? (
+        <p className="p-3 rounded-xl bg-muted/40 border border-border/80 text-xs font-bold">{watch("description")}</p>
+      ) : (<>
       <div>
         <label className="text-xs font-semibold block mb-1">Transaction Category</label>
         <div className="grid grid-cols-2 gap-2">
@@ -558,10 +655,14 @@ export default function RevenueExpenses() {
           <option value="Split">Split (Cash + GPay)</option>
           <option value="Bank Transfer">Bank Transfer</option>
           <option value="Other">Other</option>
+          {!["Cash", "GPay", "Split", "Bank Transfer", "Other"].includes(watch("paymentMethod")) && (
+            <option value={watch("paymentMethod")}>{watch("paymentMethod")}</option>
+          )}
         </select>
       </div>
+      </>)}
 
-      {watch("paymentMethod") === "Split" ? (
+      {!isEditingSalary && watch("paymentMethod") === "Split" ? (
         <div className="p-3.5 rounded-xl bg-muted/40 border border-border/80 space-y-3 animate-fadeIn">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold text-foreground flex items-center gap-1.5">
@@ -635,11 +736,24 @@ export default function RevenueExpenses() {
 
       <Button 
         type="submit" 
-        disabled={addExpenseMutation.isPending}
+        disabled={addExpenseMutation.isPending || isEntryBusy}
         className="w-full h-11 font-bold text-xs uppercase tracking-wider rounded-xl bg-primary text-primary-foreground shadow-md shadow-primary/20"
       >
-        Record Entry
+        {editingEntry ? "Save Changes" : "Record Entry"}
       </Button>
+
+      {editingEntry && (
+        <Button
+          type="button"
+          variant="outline"
+          onClick={onDeleteEntry}
+          disabled={isEntryBusy}
+          className="w-full h-10 font-bold text-xs rounded-xl text-rose-600 border-rose-500/30 hover:bg-rose-500/10 hover:text-rose-600"
+        >
+          <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+          Delete Entry
+        </Button>
+      )}
     </form>
   );
 
@@ -912,23 +1026,16 @@ export default function RevenueExpenses() {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-center">
-                          {row.is_expense ? (
+                          {row.source ? (
                             <Button
                               size="icon"
                               variant="ghost"
-                              onClick={() => {
-                                if (window.confirm("Are you sure you want to delete this log entry?")) {
-                                  if (row.summary.startsWith("Salary")) {
-                                    deleteSalaryMutation.mutate(row.id);
-                                  } else {
-                                    deleteExpenseMutation.mutate(row.id);
-                                  }
-                                }
-                              }}
-                              className="h-7 w-7 text-muted-foreground hover:text-rose-500 rounded-lg"
-                              title="Delete Record"
+                              onClick={() => openEditEntry(row.source!)}
+                              className="h-7 w-7 text-muted-foreground hover:text-primary rounded-lg"
+                              title="Edit Entry"
+                              aria-label={`Edit entry: ${row.summary}`}
                             >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <Pencil className="w-3.5 h-3.5" />
                             </Button>
                           ) : row.delivery ? (
                             <Button
@@ -1061,10 +1168,10 @@ export default function RevenueExpenses() {
       )}
 
       {/* Add Entry pop-up */}
-      <Dialog open={isEntryOpen} onOpenChange={setIsEntryOpen}>
+      <Dialog open={isEntryOpen} onOpenChange={(open) => !open && closeEntry()}>
         <DialogContent className="sm:max-w-md rounded-2xl max-h-[92vh] overflow-y-auto">
           <DialogHeader>
-            <DialogTitle className="text-base font-bold">Log New Expense / Revenue</DialogTitle>
+            <DialogTitle className="text-base font-bold">{editingEntry ? "Edit Entry" : "Log New Expense / Revenue"}</DialogTitle>
           </DialogHeader>
           {entryForm}
         </DialogContent>
